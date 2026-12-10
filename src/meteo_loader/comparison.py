@@ -1,6 +1,6 @@
 """Compare UTC rp5 L0 (or legacy native-field CSV) with PIK L0 at exact UTC times.
 
-Example (conda Web):
+Example:
     meteo-loader compare --station-id 23078 --rp5-csv RP5.csv --pik-csv PIK.csv \
         --out-dir comparison --start 2026-01-01 --end 2026-01-31 \
         --utc-offset-hours 7

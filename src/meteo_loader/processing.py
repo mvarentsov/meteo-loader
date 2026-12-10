@@ -206,6 +206,18 @@ def normalize(raw, source, *, utc_offset_hours=None):
     PIK's naive timestamps already denote UTC. RP5 naive timestamps require
     a supplied offset or explicit metadata. Historical offset validity is
     the caller's responsibility; no current page is fetched here.
+
+    Args:
+        raw: Native observation DataFrame with a DatetimeIndex; not modified.
+        source: "rp5" or "weaclim" (also accepts "pik").
+        utc_offset_hours: Constant local-minus-UTC offset for naive RP5
+            timestamps. Defaults to raw.attrs['utc_offset_hours']. Ignored
+            for PIK or timezone-aware timestamps.
+
+    Returns:
+        New DataFrame indexed by timezone-aware DatetimeUTC, with t2m, rh2m,
+        slp, ps, vel10m, gust10m, tcc, lcc and dir10m columns. Units are also
+        recorded in result.attrs['units']; observations are not interpolated.
     """
     if source == "rp5":
         result = process_rp5_data(raw)

@@ -3,10 +3,11 @@
 from pathlib import Path
 from meteo_loader import normalize, weaclim
 
+INPUT_FILE = Path(__file__).parent / "data" / "23078_201101.html"
+
 
 def main():
-    source = Path(__file__).parent / "data" / "23078_201101.html"
-    native = weaclim.read_weaclim_file(source)
+    native = weaclim.read_weaclim_file(INPUT_FILE)
     observations = normalize(native, "weaclim")
     print(observations.to_string())
     print("Units:", observations.attrs["units"])

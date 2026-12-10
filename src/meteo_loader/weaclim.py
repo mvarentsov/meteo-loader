@@ -1,3 +1,8 @@
+"""Download and read Pogoda i Klimat station observations.
+
+Original PIK functions were adapted from UClim4HSE-2026/scripts under MIT.
+"""
+
 import pandas as pd
 import requests
 import re
@@ -268,7 +273,18 @@ def read_weaclim_file(path, station_id=None, *, year=None, month=None):
 
 
 def read_raw(path, *, start=None, end=None):
-    """Merge a station's original HTML/native CSV in increasing file priority."""
+    """Merge a station's original HTML/native CSV files, offline.
+
+    Args:
+        path: Station folder containing saved HTML or native monthly CSV.
+        start: Optional first inclusive UTC calendar date.
+        end: Optional last inclusive UTC calendar date.
+
+    Returns:
+        pandas.DataFrame with native fields and a naive UTC Datetime index.
+        File priority is modification time, then name; the latest whole row
+        wins at repeated times. Source files are not modified.
+    """
     files = raw_files(path)
     if not files:
         raise FileNotFoundError(f"No PIK inputs in {path}")
@@ -285,6 +301,16 @@ def repair_html_files(paths, backup_dir, *, timeout=60, request_delay=3, session
 
     Backups are keyed by the old checksum and never overwritten. A failed
     download leaves the original file in place. L0 is not rebuilt here.
+
+    Args:
+        paths: Iterable of saved files named ID_YYYYMM.html.
+        backup_dir: Destination for checksum-named original backups.
+        timeout: Request timeout in seconds (default 60).
+        request_delay: Pause in seconds for an owned session (default 3).
+        session: Optional caller-owned requests.Session.
+
+    Returns:
+        pandas.DataFrame with repair statuses, backup paths and errors.
     """
     import shutil
 
@@ -355,6 +381,21 @@ def download_stations(
 
     Empty valid pages are saved and reported as empty. Other stations keep
     downloading after a failure; BatchError.stations contains all results.
+
+    Args:
+        station_ids: Iterable of station IDs, strings or integers.
+        start: First inclusive UTC date, ISO string or date object.
+        end: Last inclusive UTC date, clipped to today.
+        out_dir: Raw root containing station folders and stations.csv.
+        overwrite: Re-fetch cached historical months (default False).
+        timeout: Request timeout in seconds (default 60).
+        request_delay: Pause in seconds for an owned session (default 1).
+        session: Optional caller-owned requests.Session.
+        url: Override the provider's base archive URL.
+
+    Returns:
+        pandas.DataFrame of station results. Files are original HTML bytes;
+        observations are not normalized here.
     """
     if isinstance(station_ids, (str, bytes)):
         raise TypeError("station_ids must be a list")
@@ -433,6 +474,17 @@ def build_l0(raw_dir, out_dir=None, station_ids=None, *, normalized=False, overw
 
     normalized=True writes the common nine-field DatetimeUTC schema.
     Existing history is retained when only recent raw files are available.
+
+    Args:
+        raw_dir: Raw archive root containing station subdirectories.
+        out_dir: Destination outside raw; defaults to raw_dir.parent/'L0'.
+        station_ids: Selected IDs, or None to discover station folders.
+        normalized: Write nine common fields and a timezone-aware DatetimeUTC
+            index (default False). Otherwise retain PIK fields and UTC time.
+        overwrite: Process existing outputs (default True).
+
+    Returns:
+        pandas.DataFrame with processing statuses, row counts and output paths.
     """
     raw_dir = Path(raw_dir).resolve()
     out_dir = (Path(out_dir) if out_dir is not None else raw_dir.parent / "L0").resolve()

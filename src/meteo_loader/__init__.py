@@ -33,17 +33,61 @@ def _provider(source):
 
 
 def download_stations(source, station_ids, start, end, out_dir, **kwargs):
-    """Download original inputs using the provider's documented period rules."""
+    """Download original station archives and return a per-station report.
+
+    Args:
+        source: "rp5" or "weaclim" (also accepts "pik").
+        station_ids: Iterable of station IDs, as strings or integers.
+        start: First inclusive source-calendar date, ISO string or date object.
+        end: Last inclusive date, clipped to today. RP5 uses station-local
+            dates; PIK uses UTC and downloads entire intersecting months.
+        out_dir: Raw archive root; each station gets its own subdirectory.
+        **kwargs: Provider options, including session, timeout, request_delay
+            and overwrite. RP5 also accepts step and refresh_metadata; see
+            rp5.download_stations or weaclim.download_stations for defaults.
+
+    Returns:
+        pandas.DataFrame of station results. Original bytes and stations.csv
+        are written below out_dir; observations are not normalized here.
+
+    Raises:
+        RP5BatchError or BatchError: A station failed; .stations holds the
+            complete report, including successful stations.
+    """
     return _provider(source).download_stations(station_ids, start, end, out_dir, **kwargs)
 
 
 def build_l0(source, raw_dir, out_dir=None, station_ids=None, **kwargs):
-    """Build local L0 without any network access."""
+    """Merge a raw archive into flat, per-station UTC CSV files, offline.
+
+    Args:
+        source: "rp5" or "weaclim" (also accepts "pik").
+        raw_dir: Root containing station subdirectories and source files.
+        out_dir: Destination; defaults to raw_dir.parent / "L0".
+        station_ids: IDs to process, or None to discover station folders.
+        **kwargs: Provider options. Both accept overwrite (default True).
+            RP5 accepts utc_offsets={ID: hours} and preserve_history=False.
+            PIK accepts normalized=False; True selects the common UTC schema.
+
+    Returns:
+        pandas.DataFrame with statuses, row counts and output paths. Writes
+        CSV files, provenance JSON and processing_summary.csv. Invalid or
+        empty inputs do not replace an existing station output.
+    """
     return _provider(source).build_l0(raw_dir, out_dir, station_ids, **kwargs)
 
 
 def audit_raw(source, raw_dir):
-    """Read/checksum a station folder or a complete raw archive, read-only."""
+    """Check local source files without changing them.
+
+    Args:
+        source: "rp5" or "weaclim" (also accepts "pik").
+        raw_dir: A station folder or a root containing station folders.
+
+    Returns:
+        pandas.DataFrame with file, status, rows, first/last time, sha256 and
+        error columns. Individual file errors are recorded in the report.
+    """
     from pathlib import Path
     from .storage import audit_files, raw_files
 
@@ -63,6 +107,25 @@ def update_archive(source, station_ids, raw_dir, out_dir=None, *, end=None, star
 
     A new station starts at January 1 of the end year unless start is given.
     Current files are refreshed to capture corrections; historical raw stays.
+
+    Args:
+        source: "rp5" or "weaclim" (also accepts "pik").
+        station_ids: Iterable of station IDs, as strings or integers.
+        raw_dir: Raw archive root containing one folder per station.
+        out_dir: L0 destination; defaults to raw_dir.parent / "L0".
+        end: Last inclusive source date; defaults to today and is clipped
+            to today when a future date is passed.
+        start: Optional first date. Otherwise use the last L0 month, with
+            a one-day RP5 boundary overlap before selecting that month.
+        **kwargs: Options passed to download_stations, including session,
+            timeout, request_delay, overwrite and RP5 step.
+
+    Returns:
+        pandas.DataFrame of download results. Successful stations have their
+        L0 rebuilt while retaining previously stored history.
+
+    Raises:
+        BatchError: Some stations failed; .stations contains the report.
     """
     from pathlib import Path
     from datetime import date

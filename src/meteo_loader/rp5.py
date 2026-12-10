@@ -238,6 +238,16 @@ def get_rp5_station_info(station_id, url=RP5_URL, *, timeout=60, session=None):
     coordinates/elevation are not a verified instrument-site passport.
     Missing geographic fields are None, never zero. The batch downloader
     replaces the page title with the station name in the native CSV preamble.
+
+    Args:
+        station_id: Five-digit WMO ID, as a string or integer.
+        url: RP5 base URL; defaults to RP5_URL.
+        timeout: Request timeout in seconds (default 60).
+        session: Optional caller-owned requests.Session.
+
+    Returns:
+        Dict with station_id, name, latitude/longitude (degrees), elevation_m,
+        utc_offset_hours, geography_source and source_url.
     """
     station_id = _station_number(station_id)
     parser, source_url = _station_page(station_id, url, timeout, session)
@@ -720,6 +730,20 @@ def load_rp5_stations(
     refresh_metadata=False reuses existing catalog rows with a name and UTC
     offset; missing metadata is still fetched. A caller-owned Session stays
     open and can configure its own retry policy.
+
+    Args:
+        station_ids: Iterable of five-digit WMO IDs, strings or integers.
+        start: First inclusive station-local date, ISO string or date object.
+        end: Last inclusive local date, clipped to today.
+        out_dir: Raw root containing station folders and stations.csv.
+        step: Positive integer months, relativedelta, or whole-day timedelta;
+            defaults to one calendar month.
+        url: RP5 base URL; defaults to RP5_URL.
+        overwrite: Re-fetch saved intervals (default False).
+        timeout: Request timeout in seconds (default 60).
+        request_delay: Seconds between period downloads (default 1).
+        refresh_metadata: Refresh station page metadata (default True).
+        session: Optional caller-owned requests.Session.
     """
     if isinstance(station_ids, (str, bytes)):
         raise TypeError("Pass a station list; use read_station_list() for a config file")
@@ -915,6 +939,17 @@ def build_rp5_l0(
     snapshot, for incremental updates with only recent source files.
     No-data/deferred rows are returned as statuses; corrupt inputs are reported
     after other stations via RP5BatchError.stations. Original files stay intact.
+
+    Args:
+        raw_dir: Raw archive root with station subdirectories.
+        out_dir: L0 destination, outside raw; defaults to raw_dir.parent/'L0'.
+        station_ids: Selected IDs, or None to discover raw station folders.
+        overwrite: Rebuild existing outputs (default True).
+        utc_offsets: Optional {station_id: hours} override for catalog offsets.
+        preserve_history: Keep old L0 rows absent from raw (default False).
+
+    Returns:
+        pandas.DataFrame with per-station processing statuses and paths.
     """
     raw_dir = Path(raw_dir).resolve()
     out_dir = (Path(out_dir) if out_dir is not None else raw_dir.parent / "L0").resolve()
@@ -1095,5 +1130,15 @@ read_l0 = read_rp5_l0
 
 
 def read_raw(path, *, start=None, end=None):
-    """Read native source fields without normalizing or converting time."""
+    """Read one station's CSV.GZ/CSV/HTML files into native fields, offline.
+
+    Args:
+        path: Station folder, usually raw/<WMO_ID>.
+        start: Optional first inclusive station-local calendar date.
+        end: Optional last inclusive station-local calendar date.
+
+    Returns:
+        pandas.DataFrame with native fields and a naive local Datetime index.
+        The latest source file wins at repeated times; input files stay intact.
+    """
     return read_rp5_dir(path, processed=False, start=start, end=end)

@@ -39,7 +39,20 @@ class Session(requests.Session):
 
 
 def create_session(**kwargs):
-    """Create a session; callers may also supply their own requests.Session."""
+    """Create a requests-compatible session for use in a with block.
+
+    Keyword Args:
+        timeout: Default request timeout in seconds (default 60).
+        delay: Minimum seconds between requests (default 0).
+        retries: Maximum transient-error retries (default 3), respecting
+            Retry-After for supported responses.
+        allow_http_fallback: Permit an alternate HTTP/HTTPS scheme after a
+            connection failure in supporting loaders (default False).
+
+    Returns:
+        Session. Loaders leave caller-supplied sessions open. When this
+        session controls pauses, pass request_delay=0 to batch loaders.
+    """
     return Session(**kwargs)
 
 
