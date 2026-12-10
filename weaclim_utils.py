@@ -3,11 +3,12 @@ import numpy as np
 import glob
 import os
 import requests
+import re
+from pathlib import Path
 from bs4 import BeautifulSoup
 from io import StringIO
 
 from calendar import monthrange
-from dateutil.rrule import *
 from datetime import date, datetime, timedelta
 from tqdm import tqdm
 
@@ -39,7 +40,7 @@ class WeaclimError(RuntimeError):
     """The response is not a valid observation table for the requested station."""
 
 
-def load_weaclim4month(station_id, year, month, url="http://www.pogodaiklimat.ru/weather.php?",
+def load_weaclim4month(station_id, year, month, url="https://pogodaiklimat.ru/weather.php?",
                       *, timeout=60, session=None, return_html=False):
     """Read a monthly archive with one bounded GET and preserve all rows.
 
@@ -103,155 +104,113 @@ def load_weaclim4month(station_id, year, month, url="http://www.pogodaiklimat.ru
                        adjacent_date_rows=int(adjacent))
     return (frame, response.content) if return_html else frame
 
-def load_weaclim4period (station_id, start, end, out_dir, url=None):
-    
-    if isinstance (station_id, str): 
-        try:
-            pd.to_numeric(station_id)
-            is_numeric_id = True
-        except:
-            is_numeric_id = False
-    else:
-        is_numeric_id = False
-    
+def load_weaclim4period(station_id, start, end, out_dir, url=None, *,
+                       timeout=60, session=None, overwrite=False):
+    """Save native CSV for every calendar month intersecting start..end.
 
-    if url is None: 
-        url = "http://www.pogodaiklimat.ru/usaweather.php?" if not is_numeric_id else "http://www.pogodaiklimat.ru/weather.php?" 
+    Complete months are retained in full; use the reader's date selection
+    when only part of a month is needed. Incomplete/current months refresh.
+    """
+    station_id = str(station_id).strip()
+    first, last = pd.Timestamp(start).date(), min(pd.Timestamp(end).date(), date.today())
+    if first > last:
+        raise ValueError("start must not follow end or lie entirely in the future")
+    if url is None:
+        endpoint = "weather.php" if station_id.isdigit() else "usaweather.php"
+        url = f"https://pogodaiklimat.ru/{endpoint}?"
+    folder = Path(out_dir) / station_id
+    folder.mkdir(parents=True, exist_ok=True)
+    current = first.replace(day=1)
+    while current <= last:
+        target = folder / f"{station_id}_{current:%Y%m}.csv"
+        month_end = date(current.year, current.month, monthrange(current.year, current.month)[1])
+        reuse = target.exists() and not overwrite and month_end < date.today()
+        if reuse:
+            reuse = datetime.fromtimestamp(target.stat().st_mtime).date() > month_end
+        if not reuse:
+            frame = load_weaclim4month(station_id, current.year, current.month, url=url,
+                                      timeout=timeout, session=session)
+            frame.to_csv(target)
+        current = (current.replace(day=28) + timedelta(days=4)).replace(day=1)
 
-    os.makedirs(out_dir, exist_ok=True)
-    station_dir = os.path.join(out_dir, f'{station_id}')
-    os.makedirs(station_dir, exist_ok=True)
-        
-   
-    for cur_date in (pbar := tqdm (list (rrule(MONTHLY, dtstart=start, until = end)), desc="Loading weaclim data for %s"%str(station_id))):
-        
-        pbar.set_postfix_str(f"Processing: {cur_date.strftime('%Y-%m')}")
-        
-        datestr = cur_date.strftime('%Y%m')
 
-        file_path = os.path.join(station_dir, f'{station_id}_{datestr}.csv')
-        
-        if os.path.exists(file_path):
-            mod_datetime = datetime.fromtimestamp(os.path.getmtime(file_path))
-            valid_datetime = datetime(cur_date.year, cur_date.month, 1)
-            if mod_datetime - valid_datetime > timedelta(days=31):
-                continue
-            
-        df = load_weaclim4month (station_id, cur_date.year, cur_date.month, url=url)
-        df.to_csv(file_path)
+def _pik_wind(value):
+    if pd.isna(value):
+        return np.nan, np.nan
+    if isinstance(value, (int, float, np.number)):
+        return float(value), np.nan
+    text = str(value).strip().replace("−", "-").replace(",", ".")
+    if text.casefold() == "штиль":
+        return 0.0, np.nan
+    gust_match = re.search(r"\{\s*(\d+(?:\.\d+)?)\s*\}", text)
+    gust = float(gust_match[1]) if gust_match else np.nan
+    base = text.split("{", 1)[0].strip()
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(?:\s*[-–]\s*(\d+(?:\.\d+)?))?", base)
+    if not match:
+        return np.nan, gust
+    speed = float(match[1])
+    if match[2] is not None:
+        speed = (speed + float(match[2])) / 2
+    return speed, gust
 
-def read_weaclim_dir (path, return_raw = False):
 
-    def process_wind_direction(windd_str):
-        if not windd_str or pd.isna(windd_str):  
+def _pik_cloud(value):
+    if pd.isna(value):
+        return np.nan, np.nan
+    text = str(value).strip().casefold()
+    if "н/о" in text:
+        return np.nan, np.nan
+    if "ясно" in text:
+        return 0.0, 0.0
+    if "нет нижн" in text:
+        return np.nan, 0.0
+    match = re.search(r"(\d+(?:[.,]\d+)?|\?)\s*/\s*(\d+(?:[.,]\d+)?|\?)", text)
+    def amount(token):
+        if token == "?":
             return np.nan
-            
-        wind_direction_map = {
-            'С': 0,
-            'СВ': 45,
-            'В': 90,
-            'ЮВ': 135,
-            'Ю': 180,
-            'ЮЗ': 225,
-            'З': 270,
-            'СЗ': 315,
-            'штиль': np.nan,
-            'нст': np.nan
-        }
-    
-        try:
-            return wind_direction_map[windd_str]
-        except KeyError:
-            print(f"Warning: Unexpected wind direction value: {windd_str}")
-            return np.nan
+        number = float(token.replace(",", "."))
+        return number if 0 <= number <= 10 else np.nan
+    if match:
+        return amount(match[1]), amount(match[2])
+    match = re.fullmatch(r"(\d+(?:[.,]\d+)?)(?:\s+балл(?:а|ов)?)?", text)
+    if match:
+        number = amount(match[1])
+        return number, number
+    return np.nan, np.nan
 
-    def process_wind_speed (str):
-        vel = np.nan
-        gust = np.nan
 
-        if isinstance(str, int) or isinstance(str, float):
-            vel = str
-            return vel, gust
+def process_weaclim_data(raw):
+    """Normalize native PIK fields without altering raw or its time basis."""
+    required = {"Т(С)", "f(%)", "P(гПа)", "Po(гПа)", "Скорость ветра", "Облачность", "Направление ветра"}
+    if not required.issubset(raw.columns):
+        raise WeaclimError("Required native PIK columns are missing")
+    result = raw[["Т(С)", "f(%)", "P(гПа)", "Po(гПа)"]].apply(pd.to_numeric, errors="coerce")
+    result.columns = ["t2m", "rh2m", "slp", "ps"]
+    wind = [_pik_wind(value) for value in raw["Скорость ветра"]]
+    cloud = [_pik_cloud(value) for value in raw["Облачность"]]
+    result["vel10m"] = [pair[0] for pair in wind]
+    result["gust10m"] = [pair[1] for pair in wind]
+    result["tcc"] = [pair[0] for pair in cloud]
+    result["lcc"] = [pair[1] for pair in cloud]
+    directions = dict(zip(("С", "ССВ", "СВ", "ВСВ", "В", "ВЮВ", "ЮВ", "ЮЮВ",
+                           "Ю", "ЮЮЗ", "ЮЗ", "ЗЮЗ", "З", "ЗСЗ", "СЗ", "ССЗ"), np.arange(0, 360, 22.5)))
+    result["dir10m"] = raw["Направление ветра"].map(directions)
+    result.attrs = dict(raw.attrs)
+    return result
 
-        try:
-            parts = str.split(' ')
-        except:
-            raise Exception("Something wrong with wind string: " + str)
-        if len(parts) > 1:
-            if '-' in parts[0]:
-                parts2 = parts[0].split('-')
-                try:
-                    vel = (float(parts2[0]) + float(parts2[1]))/2
-                except Exception as e:
-                    vel = np.nan 
-            else:
-                vel = float(parts[0])
-            gust = float(parts[1].replace('{', '').replace('}', ''))
-        else:
-            vel = float(parts[0].replace('{', '').replace('}', ''))
 
-        return vel, gust
-
-    def process_cloudiness (cl_str):
-        if isinstance(cl_str, int) or isinstance(str, float):
-            return cl_str
-
-        cl_tot = np.nan
-        cl_low = np.nan
-        if 'н/о' in cl_str:
-            return cl_tot, cl_low
-        elif 'ясно' in cl_str or 'нет нижн обл' in cl_str:
-            cl_tot = 0
-            cl_low = 0
-        elif any(x in cl_str for x in ['баллов', 'балла', 'балл']):
-            cl_words = cl_str.split()
-            cl_tot = float(cl_words[0])
-            cl_low = cl_tot
-        elif '/' in cl_str:
-            cl_words = cl_str.split()
-            cl_str3 = cl_words[0]
-            cl_words2 = cl_str3.split('/')
-            try:
-                cl_tot_str = cl_words2[0]
-                cl_low_str = cl_words2[1]
-            except:
-                raise Exception("Something wrong with cloudiness string: " + cl_str)
-            try:
-                if cl_tot_str != '?':
-                    cl_tot = float(cl_tot_str)
-                if cl_low_str != '?':
-                    try:
-                        cl_low = float(cl_low_str)
-                    except:
-                        cl_low = np.nan
-            except:
-                raise Exception("Something wrong with cloudiness string: " + cl_str)
-        else:
-            raise Exception("Something wrong with cloudiness string: " + cl_str)
-        return cl_tot, cl_low
-
-    all_files = glob.glob(os.path.join(path , "*.csv"))    
-
-    li = []
-
-    for filename in (pbar := tqdm(all_files)):
-        pbar.set_postfix_str(f'reading {filename}')
-        df = pd.read_csv(filename, header=0, parse_dates=['Datetime'], index_col = ['Datetime'])
-        li.append(df)
-
-    frame = pd.concat(li, axis=0) #, ignore_index=True)
-
-    frame = frame.sort_index()
-
-    frame_sel = frame[['Т(С)', 'f(%)', 'P(гПа)', 'Po(гПа)']].copy()
-    frame_sel.columns = ['t2m', 'rh2m', 'slp', 'ps']
-
-    
-    frame_sel.loc[:, 'vel10m'], frame_sel.loc[:, 'gust10m'] = zip(*frame['Скорость ветра'].apply(process_wind_speed))
-    frame_sel.loc[:, 'tcc'], frame_sel.loc[:, 'lcc'] = zip(*frame['Облачность'].apply(process_cloudiness))
-    frame_sel.loc[:, 'dir10m'] = frame['Направление ветра'].apply(process_wind_direction)
-    
-    if return_raw:
-        return frame_sel, frame
-    else:
-        return frame_sel
+def read_weaclim_dir(path, return_raw=False, *, start=None, end=None):
+    """Read native monthly CSV files; latest source wins at repeated times."""
+    files = sorted(Path(path).glob("*.csv"), key=lambda p: (p.stat().st_mtime_ns, p.name))
+    if not files:
+        raise FileNotFoundError(f"No PIK CSV files in {path}")
+    frames = [pd.read_csv(filename, index_col="Datetime", parse_dates=["Datetime"]) for filename in files]
+    frame = pd.concat(frames).sort_index(kind="stable")
+    frame = frame.loc[~frame.index.duplicated(keep="last")]
+    if start is not None:
+        frame = frame.loc[frame.index >= pd.Timestamp(start)]
+    if end is not None:
+        frame = frame.loc[frame.index < pd.Timestamp(end).normalize() + pd.Timedelta(days=1)]
+    frame.attrs.update(time_basis="UTC")
+    result = process_weaclim_data(frame)
+    return (result, frame) if return_raw else result
