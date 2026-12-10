@@ -19,7 +19,7 @@ class Session(requests.Session):
         self.delay = delay
         self.allow_http_fallback = allow_http_fallback
         self._last_request = None
-        self.headers["User-Agent"] = "meteo-loader/0.1.0"
+        self.headers["User-Agent"] = "meteo-loader/0.1.1"
         retry = Retry(
             total=retries,
             backoff_factor=1,

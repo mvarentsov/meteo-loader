@@ -19,7 +19,7 @@ python -m pip install -e .
 python -m pip install -e ".[notebooks,plots]"
 ```
 
-Проверенный локальный вариант: conda Web, Python 3.14. Для коллег можно собрать wheel командой `python -m build` после установки `.[dev]`, затем установить полученный файл из `dist`. Пакет импортируется из любого рабочего каталога.
+Проверенный локальный вариант: conda Web, Python 3.14. Для коллег можно собрать wheel командой `python -m build` после установки инструмента `build`, затем установить полученный файл из `dist`. Пакет импортируется из любого рабочего каталога.
 
 ## Первый пример без Интернета
 
@@ -76,7 +76,7 @@ meteo-loader repair work/data/weaclim/raw/23078/23078_202201.html --backup-dir w
 - [Разработка и сборка](docs/development.md)
 - [Учебные примеры](examples/README.md)
 
-Старые `import rp5_utils` и `import weaclim_utils` поддерживаются совместимыми обёртками. В новом коде используйте `meteo_loader.rp5` и `meteo_loader.weaclim`.
+Используйте `from meteo_loader import rp5, weaclim`. В прежних скриптах достаточно заменить `import rp5_utils` на `from meteo_loader import rp5 as rp5_utils`, а `import weaclim_utils` — на `from meteo_loader import weaclim as weaclim_utils`: имена и параметры вызываемых функций сохранены.
 
 ## Лицензия и источники
 

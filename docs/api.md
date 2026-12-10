@@ -33,4 +33,4 @@ from meteo_loader import rp5, weaclim, normalize
 
 ## Совместимость
 
-Сохранены функции `load_rp54period`, `load_rp5_stations`, `read_rp5_dir`, `read_rp5_l0`, `process_rp5_data`, `load_weaclim4period`, `read_weaclim_dir`. Старые модули являются псевдонимами новых. `process_rp5_data`/`process_weaclim_data` сохраняют шкалу времени входа; явный перевод выполняет `normalize`.
+Сохранены имена и параметры функций `rp5.load_rp54period`, `rp5.load_rp5_stations`, `rp5.read_rp5_dir`, `rp5.read_rp5_l0`, `rp5.process_rp5_data`, `weaclim.load_weaclim4period`, `weaclim.read_weaclim_dir`. Загрузчики импортируются через `from meteo_loader import rp5, weaclim`. `process_rp5_data`/`process_weaclim_data` сохраняют шкалу времени входа; явный перевод выполняет `normalize`.

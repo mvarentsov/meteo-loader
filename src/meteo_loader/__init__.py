@@ -5,7 +5,7 @@ from .errors import BatchError, MeteoLoaderError, RP5BatchError, RP5Error, Weacl
 from .processing import normalize
 from .storage import read_station_list
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 __all__ = [
     "rp5",
     "weaclim",

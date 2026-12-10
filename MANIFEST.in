@@ -1,4 +1,3 @@
-include LICENSE README.md requirements.txt
 recursive-include docs *.md
 recursive-include examples *.py *.ipynb *.html *.md
 prune work
