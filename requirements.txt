@@ -1,12 +1,1 @@
-numpy
-pandas
-requests
-beautifulsoup4
-python-dateutil
-tqdm
-lxml
-plotly
-notebook
-ipykernel
-nbconvert
-matplotlib
+-e .

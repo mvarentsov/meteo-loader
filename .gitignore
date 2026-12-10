@@ -6,3 +6,8 @@ weaclim_data/
 rp5_data/
 .validation/
 _temp/
+work/
+build/
+dist/
+*.egg-info/
+.ruff_cache/

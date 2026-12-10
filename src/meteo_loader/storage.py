@@ -1,0 +1,107 @@
+"""Original-byte storage, atomic publication and archive metadata."""
+
+import re
+import time
+import hashlib
+import json
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+
+def sha256(path):
+    """Compute a file checksum without changing it."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def write_json(path, metadata):
+    atomic_write(Path(path), json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def raw_files(folder):
+    """Published inputs, ordered by increasing priority: mtime then filename."""
+    folder = Path(folder)
+    return sorted(
+        [*folder.glob("*.csv.gz"), *folder.glob("*.csv"), *folder.glob("*.html")],
+        key=lambda path: (path.stat().st_mtime_ns, path.name),
+    )
+
+
+def audit_files(paths, reader):
+    """Read and fingerprint files; report failures while preserving all inputs."""
+    import pandas as pd
+
+    rows = []
+    for item in paths:
+        path = Path(item)
+        row = {"file": str(path)}
+        try:
+            frame = reader(path)
+            row.update(
+                status="ok" if len(frame) else "empty",
+                rows=len(frame),
+                first=str(frame.index.min()),
+                last=str(frame.index.max()),
+                sha256=sha256(path),
+                error="",
+            )
+        except (OSError, ValueError, RuntimeError) as error:
+            row.update(status="failed", error=str(error))
+        rows.append(row)
+    return pd.DataFrame(rows, columns=["file", "status", "rows", "first", "last", "sha256", "error"])
+
+
+def station_number(value):
+    value = str(value).strip()
+    if not re.fullmatch(r"[0-9]{5}", value):
+        raise ValueError("station_id must be a five-digit WMO number")
+    return value
+
+
+def atomic_write(path, content):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="wb", dir=path.parent, suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(content)
+        for attempt in range(5):
+            try:
+                temporary.replace(path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                # On Windows a reader can briefly hold stations.csv without
+                # delete sharing. Retry the atomic replacement, not the data.
+                time.sleep(0.1 * 2**attempt)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def read_station_list(path):
+    """Read one WMO ID per line, allowing blank lines and # comments."""
+    stations = []
+    for line in Path(path).read_text(encoding="utf-8-sig").splitlines():
+        value = line.partition("#")[0].strip()
+        if value:
+            station_id = station_number(value)
+            if station_id not in stations:
+                stations.append(station_id)
+    if not stations:
+        raise ValueError(f"No station IDs in {path}")
+    return stations
+
+
+def snapshot_raw_files(path):
+    """Fingerprint only published input files; downloader .tmp files are ignored."""
+    entries = []
+    for filename in [*path.glob("*.csv.gz"), *path.glob("*.csv"), *path.glob("*.html")]:
+        info = filename.stat()
+        entries.append((filename.name, info.st_size, info.st_mtime_ns, info.st_ino))
+    return tuple(sorted(entries))
