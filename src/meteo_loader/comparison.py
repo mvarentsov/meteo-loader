@@ -1,5 +1,12 @@
 """Compare UTC rp5 L0 (or legacy native-field CSV) with PIK L0 at exact UTC times.
 
+RP5 input uses DatetimeUTC with t2m/ps/slp, or a legacy Datetime CSV with
+T/Po/P. PIK input uses the legacy time/t_str/p_str/p0_str schema. For normalized
+PIK input, read a UTC DataFrame and use align_sources/statistics in Python.
+The required UTC offset is applied only to legacy, station-local RP5 input;
+prepared UTC L0 is read without an additional shift. Reports are written as
+CSV, JSON and HTML; --json is not a command-line option here.
+
 Example:
     meteo-loader compare --station-id 23078 --rp5-csv RP5.csv --pik-csv PIK.csv \
         --out-dir comparison --start 2026-01-01 --end 2026-01-31 \

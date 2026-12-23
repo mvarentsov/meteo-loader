@@ -84,6 +84,7 @@ def audit_raw(source, raw_dir):
     Args:
         source: "rp5" or "weaclim" (also accepts "pik").
         raw_dir: A station folder or a root containing station folders.
+            The folder and its immediate subdirectories are inspected.
 
     Returns:
         pandas.DataFrame with file, status, rows, first/last time, sha256 and

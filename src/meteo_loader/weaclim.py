@@ -479,10 +479,11 @@ def build_l0(raw_dir, out_dir=None, station_ids=None, *, normalized=False, overw
         raw_dir: Raw archive root containing station subdirectories.
         out_dir: Destination outside raw; defaults to raw_dir.parent/'L0'.
         station_ids: Selected IDs, or None to discover station folders.
-        normalized: Write nine common fields and a timezone-aware DatetimeUTC
-            index (default False). Otherwise retain PIK fields and UTC time.
+        normalized: True writes nine common fields and a timezone-aware
+            DatetimeUTC index. False (default) retains PIK fields and UTC time.
             None preserves each existing station's schema and uses native
-            fields for new stations.
+            fields for new stations. An existing normalized L0 cannot be
+            converted back to native fields.
         overwrite: Process existing outputs (default True).
 
     Returns:
