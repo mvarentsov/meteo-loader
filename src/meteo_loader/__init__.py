@@ -88,17 +88,20 @@ def audit_raw(source, raw_dir):
     Returns:
         pandas.DataFrame with file, status, rows, first/last time, sha256 and
         error columns. Individual file errors are recorded in the report.
+        Station catalogs and processing summaries are excluded.
     """
     from pathlib import Path
     from .storage import audit_files, raw_files
 
     provider = _provider(source)
     folder = Path(raw_dir)
-    paths = raw_files(folder)
-    if not paths:
-        paths = [
-            item for station in sorted(folder.iterdir()) if station.is_dir() for item in raw_files(station)
-        ]
+    folders = [folder, *(station for station in sorted(folder.iterdir()) if station.is_dir())]
+    paths = [
+        item
+        for directory in folders
+        for item in raw_files(directory)
+        if item.name not in {"stations.csv", "processing_summary.csv"}
+    ]
     reader = provider.read_rp5_file if source == "rp5" else provider.read_weaclim_file
     return audit_files(paths, reader)
 
