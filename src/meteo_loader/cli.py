@@ -53,6 +53,12 @@ def parser():
             else:
                 command.add_argument("--raw-dir", type=Path, required=True)
                 command.add_argument("--out-dir", type=Path)
+                command.add_argument(
+                    "--normalized",
+                    action="store_true",
+                    default=None,
+                    help="Use the common UTC schema for PIK; default: preserve each station's schema",
+                )
         if name == "build-l0":
             command.add_argument("--raw-dir", type=Path, required=True)
             command.add_argument("--out-dir", type=Path)
@@ -120,6 +126,10 @@ def main(argv=None):
                             args.source, stations, args.start, args.end, args.out_dir, **options
                         )
                     else:
+                        if args.normalized is not None:
+                            if args.source != "weaclim":
+                                raise ValueError("--normalized selects the PIK schema only")
+                            options["normalized"] = args.normalized
                         result = update_archive(
                             args.source,
                             stations,

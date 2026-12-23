@@ -481,6 +481,8 @@ def build_l0(raw_dir, out_dir=None, station_ids=None, *, normalized=False, overw
         station_ids: Selected IDs, or None to discover station folders.
         normalized: Write nine common fields and a timezone-aware DatetimeUTC
             index (default False). Otherwise retain PIK fields and UTC time.
+            None preserves each existing station's schema and uses native
+            fields for new stations.
         overwrite: Process existing outputs (default True).
 
     Returns:
@@ -516,19 +518,23 @@ def build_l0(raw_dir, out_dir=None, station_ids=None, *, normalized=False, overw
                 row["status"] = "empty"
                 rows.append(row)
                 continue
+            existing_normalized = (
+                target.exists() and "DatetimeUTC" in pd.read_csv(target, sep=";", nrows=0).columns
+            )
+            use_normalized = existing_normalized if normalized is None else normalized
             if target.exists():
-                if "DatetimeUTC" in pd.read_csv(target, sep=";", nrows=0).columns:
-                    if not normalized:
+                if existing_normalized:
+                    if not use_normalized:
                         raise ValueError("Existing normalized L0 cannot be converted back to native fields")
                     old = pd.read_csv(target, sep=";", index_col="DatetimeUTC")
                     old.index = pd.DatetimeIndex(pd.to_datetime(old.index, utc=True))
                     prepared = merge_observations([old, normalize(native, "weaclim")])
                 else:
                     native = merge_observations([read_weaclim_file(target, station), native])
-                    prepared = normalize(native, "weaclim") if normalized else native
+                    prepared = normalize(native, "weaclim") if use_normalized else native
             else:
-                prepared = normalize(native, "weaclim") if normalized else native
-            if not normalized:
+                prepared = normalize(native, "weaclim") if use_normalized else native
+            if not use_normalized:
                 prepared = prepared.rename(columns=dict(zip(column_names[2:], LEGACY_COLUMNS)))
                 prepared.index.name = "time"
             content = prepared.to_csv(sep=";", index_label=prepared.index.name).encode("utf-8")
@@ -543,7 +549,7 @@ def build_l0(raw_dir, out_dir=None, station_ids=None, *, normalized=False, overw
                     "station_id": station,
                     "source": "Pogoda i Klimat",
                     "time_basis": "UTC",
-                    "schema": "normalized-v1" if normalized else "PIK-legacy",
+                    "schema": "normalized-v1" if use_normalized else "PIK-legacy",
                     "observations": len(prepared),
                     "sha256": sha256(target),
                     "source_files": [p.name for p in files],

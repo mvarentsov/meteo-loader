@@ -5,7 +5,7 @@ from .errors import BatchError, MeteoLoaderError, RP5BatchError, RP5Error, Weacl
 from .processing import normalize
 from .storage import read_station_list
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 __all__ = [
     "rp5",
     "weaclim",
@@ -67,7 +67,8 @@ def build_l0(source, raw_dir, out_dir=None, station_ids=None, **kwargs):
         station_ids: IDs to process, or None to discover station folders.
         **kwargs: Provider options. Both accept overwrite (default True).
             RP5 accepts utc_offsets={ID: hours} and preserve_history=False.
-            PIK accepts normalized=False; True selects the common UTC schema.
+            PIK accepts normalized=False; True selects the common UTC schema,
+            None preserves each existing station's schema.
 
     Returns:
         pandas.DataFrame with statuses, row counts and output paths. Writes
@@ -102,7 +103,9 @@ def audit_raw(source, raw_dir):
     return audit_files(paths, reader)
 
 
-def update_archive(source, station_ids, raw_dir, out_dir=None, *, end=None, start=None, **kwargs):
+def update_archive(
+    source, station_ids, raw_dir, out_dir=None, *, end=None, start=None, normalized=None, **kwargs
+):
     """Refresh from the last stored UTC month, then rebuild successful stations.
 
     A new station starts at January 1 of the end year unless start is given.
@@ -117,12 +120,18 @@ def update_archive(source, station_ids, raw_dir, out_dir=None, *, end=None, star
             to today when a future date is passed.
         start: Optional first date. Otherwise use the last L0 month, with
             a one-day RP5 boundary overlap before selecting that month.
+        normalized: PIK L0 schema. None preserves each existing station's
+            schema and uses native fields for new stations; True selects
+            common UTC fields. False selects native fields and cannot restore
+            native columns from an existing normalized L0. Omit for RP5.
         **kwargs: Options passed to download_stations, including session,
             timeout, request_delay, overwrite and RP5 step.
 
     Returns:
-        pandas.DataFrame of download results. Successful stations have their
-        L0 rebuilt while retaining previously stored history.
+        pandas.DataFrame with overall status, download_status and
+        processing_status for each station. Successful stations have their
+        L0 rebuilt while retaining previously stored history. Deferred
+        processing is reported as source_changed, not complete.
 
     Raises:
         BatchError: Some stations failed; .stations contains the report.
@@ -132,6 +141,11 @@ def update_archive(source, station_ids, raw_dir, out_dir=None, *, end=None, star
     import pandas as pd
     from .http import create_session
 
+    _provider(source)
+    if normalized is not None and not isinstance(normalized, bool):
+        raise ValueError("normalized must be True, False or None")
+    if source == "rp5" and normalized is not None:
+        raise ValueError("normalized selects the PIK schema; RP5 L0 is always normalized")
     if isinstance(station_ids, (str, bytes)):
         raise TypeError("station_ids must be a list")
     station_ids = list(dict.fromkeys(str(value) for value in station_ids))
@@ -143,7 +157,16 @@ def update_archive(source, station_ids, raw_dir, out_dir=None, *, end=None, star
             timeout=options.get("timeout", 60), delay=options.get("request_delay", 3)
         ) as session:
             options.update(session=session, request_delay=0)
-            return update_archive(source, station_ids, raw_dir, out_dir, end=end, start=start, **options)
+            return update_archive(
+                source,
+                station_ids,
+                raw_dir,
+                out_dir,
+                end=end,
+                start=start,
+                normalized=normalized,
+                **options,
+            )
 
     raw_dir = Path(raw_dir)
     destination = Path(out_dir) if out_dir is not None else raw_dir.parent / "L0"
@@ -153,26 +176,52 @@ def update_archive(source, station_ids, raw_dir, out_dir=None, *, end=None, star
         station = str(value)
         first = pd.Timestamp(start).date() if start is not None else end.replace(month=1, day=1)
         target = destination / f"{station}.csv"
-        if start is None and target.exists():
-            columns = pd.read_csv(target, sep=";", nrows=0).columns
-            time_column = "DatetimeUTC" if "DatetimeUTC" in columns else "time"
-            times = pd.to_datetime(pd.read_csv(target, sep=";", usecols=[time_column])[time_column], utc=True)
-            if len(times):
-                latest = times.max()
-                if source == "rp5":
-                    # Keep a boundary overlap even for negative local offsets.
-                    latest -= pd.Timedelta(days=1)
-                first = latest.date().replace(day=1)
+        try:
+            if start is None and target.exists():
+                columns = pd.read_csv(target, sep=";", nrows=0).columns
+                time_column = "DatetimeUTC" if "DatetimeUTC" in columns else "time"
+                times = pd.to_datetime(
+                    pd.read_csv(target, sep=";", usecols=[time_column])[time_column], utc=True
+                )
+                if len(times):
+                    latest = times.max()
+                    if source == "rp5":
+                        # Keep a boundary overlap even for negative local offsets.
+                        latest -= pd.Timedelta(days=1)
+                    first = latest.date().replace(day=1)
+        except (OSError, ValueError, TypeError) as error:
+            reports.append(
+                {
+                    "station_id": station,
+                    "status": "failed",
+                    "download_status": "not_run",
+                    "processing_status": "not_run",
+                    "error": f"Cannot read existing L0: {error}",
+                }
+            )
+            continue
         try:
             result = download_stations(source, [station], first, end, raw_dir, **kwargs)
         except (BatchError, RP5BatchError) as error:
             result = error.stations
-        reports.extend(result.to_dict("records"))
+        for row in result.to_dict("records"):
+            row.update(download_status=row["status"], processing_status="not_run")
+            reports.append(row)
         if result.iloc[0]["status"] == "complete":
             ready.append(station)
     if ready:
-        options = {"preserve_history": True} if source == "rp5" else {}
-        build_l0(source, raw_dir, destination, ready, **options)
+        options = {"preserve_history": True} if source == "rp5" else {"normalized": normalized}
+        try:
+            processing = build_l0(source, raw_dir, destination, ready, **options)
+        except (BatchError, RP5BatchError) as error:
+            processing = error.stations
+        by_station = {str(row["station_id"]): row for row in reports}
+        for row in processing.to_dict("records"):
+            report = by_station[str(row["station_id"])]
+            report["processing_status"] = row["status"]
+            if row["status"] not in {"complete", "exists"}:
+                report["status"] = row["status"]
+                report["error"] = row.get("error", "")
     result = pd.DataFrame(reports)
     if not result.empty and (result.status == "failed").any():
         raise BatchError("Some stations could not be updated", result)
