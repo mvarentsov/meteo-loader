@@ -1,19 +1,11 @@
-"""Compare UTC rp5 L0 (or legacy native-field CSV) with PIK L0 at exact UTC times.
+"""Compare RP5 and PIK observations at matching UTC timestamps.
 
-RP5 input uses DatetimeUTC with t2m/ps/slp, or a legacy Datetime CSV with
-T/Po/P. PIK input uses the legacy time/t_str/p_str/p0_str schema. For normalized
-PIK input, read a UTC DataFrame and use align_sources/statistics in Python.
-The required UTC offset is applied only to legacy, station-local RP5 input;
-prepared UTC L0 is read without an additional shift. Reports are written as
-CSV, JSON and HTML; --json is not a command-line option here.
-
-Example:
-    meteo-loader compare --station-id 23078 --rp5-csv RP5.csv --pik-csv PIK.csv \
-        --out-dir comparison --start 2026-01-01 --end 2026-01-31 \
-        --utc-offset-hours 7
-
-The offset must be appropriate for the whole selected interval. The current
-offset on an rp5 page alone does not describe historical DST changes.
+Python helpers accept common-schema DataFrames. The command-line reader
+accepts normalized RP5 L0 or legacy native-field RP5 CSV, and legacy PIK
+L0 with time/t_str/p_str/p0_str. Normalized PIK CSV is read separately in
+Python before using align_sources and statistics. The required CLI offset
+applies only to legacy station-local RP5 input. CSV, JSON, PNG and HTML
+reports are produced; the compare command has no --json flag.
 """
 
 import argparse
@@ -39,6 +31,41 @@ RP5_COLUMNS = {"T": "t2m", "Po": "ps", "P": "slp"}
 
 
 def read_source(path, time_column, columns, offset_hours=0):
+    """Read selected legacy CSV fields and express their times in UTC.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Semicolon-delimited source CSV.
+    time_column : str
+        Name of the naive timestamp column.
+    columns : mapping of str to str
+        Input column names mapped to common observation names.
+    offset_hours : float, default 0
+        Local-minus-UTC hours subtracted before localizing the index to UTC.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Sorted numeric fields indexed by aware UTC DatetimeUTC. Unreadable
+        observation values are coerced to NaN.
+
+    Raises
+    ------
+    ValueError
+        Timestamps are missing, duplicated or invalid.
+    OSError
+        The file cannot be read.
+
+    Notes
+    -----
+    No files are written. The input time column must be timezone-naive;
+    prepared aware UTC RP5 files are handled by read_rp5_source.
+
+    See Also
+    --------
+    read_rp5_source
+    """
     frame = pd.read_csv(path, sep=";", usecols=[time_column, *columns], low_memory=False)
     times = pd.to_datetime(frame.pop(time_column), errors="raise")
     frame.index = pd.DatetimeIndex(times - pd.Timedelta(hours=offset_hours), name="DatetimeUTC").tz_localize(
@@ -51,7 +78,32 @@ def read_source(path, time_column, columns, offset_hours=0):
 
 
 def read_rp5_source(path, offset_hours):
-    """Detect prepared UTC L0 and avoid applying the local offset twice."""
+    """Read prepared or legacy RP5 CSV without shifting UTC twice.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Common-schema RP5 L0 or legacy Datetime/T/Po/P CSV.
+    offset_hours : float
+        Local-minus-UTC offset for legacy input. Ignored when the file already
+        has DatetimeUTC.
+
+    Returns
+    -------
+    pandas.DataFrame
+        t2m, ps and slp with an aware UTC index. attrs["input_time_basis"]
+        records whether the input was UTC or naive station-local time.
+
+    Notes
+    -----
+    Input files remain unchanged. A constant offset must be suitable for the
+    whole selected legacy period.
+
+    See Also
+    --------
+    read_source
+    align_sources
+    """
     columns = pd.read_csv(path, sep=";", nrows=0).columns
     if "DatetimeUTC" in columns:
         frame = read_rp5_l0(path)[list(VARIABLES)]
@@ -63,6 +115,32 @@ def read_rp5_source(path, offset_hours):
 
 
 def statistics(aligned):
+    """Calculate differences for valid pairs separately by variable.
+
+    Parameters
+    ----------
+    aligned : pandas.DataFrame
+        Aligned table containing t2m, ps and slp with _rp5 and _pik suffixes,
+        as returned by align_sources.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per variable with name, unit, n, bias_rp5_minus_pik, mae,
+        rmse, max_abs, correlation, n_exact and n_within_0_1. Missing values
+        are excluded separately for each variable.
+
+    Notes
+    -----
+    Differences are RP5 minus PIK. Exact equality uses absolute tolerance
+    1e-8; the 0.1 threshold is applied in each variable's units. Correlation
+    requires at least two valid pairs. No resampling, interpolation or file
+    writes are performed.
+
+    See Also
+    --------
+    align_sources
+    """
     rows = []
     for variable, (label, unit) in VARIABLES.items():
         pair = aligned[[f"{variable}_rp5", f"{variable}_pik"]].dropna()
@@ -86,6 +164,32 @@ def statistics(aligned):
 
 
 def align_sources(rp5, pik):
+    """Align common observation fields on the union of timestamps.
+
+    Parameters
+    ----------
+    rp5, pik : pandas.DataFrame
+        Tables with unique, compatible aware UTC indexes and t2m, ps and slp
+        columns.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Outer-joined table with _rp5 and _pik fields, rp5_present and
+        pik_present row flags, and a _difference column per variable.
+        Difference values are RP5 minus PIK.
+
+    Notes
+    -----
+    Inputs are not modified. Presence flags indicate source timestamps, not
+    the availability of every value. Filter both flags for common times;
+    statistics handles missing values per variable. No temporal matching
+    tolerance or interpolation is applied.
+
+    See Also
+    --------
+    statistics
+    """
     joined = rp5.add_suffix("_rp5").join(pik.add_suffix("_pik"), how="outer")
     joined["rp5_present"] = joined.index.isin(rp5.index)
     joined["pik_present"] = joined.index.isin(pik.index)
@@ -95,6 +199,38 @@ def align_sources(rp5, pik):
 
 
 def plot_comparison(rp5, pik, common, output, station_id, station_name=None):
+    """Save temperature and pressure comparison plots to a PNG file.
+
+    Parameters
+    ----------
+    rp5, pik : pandas.DataFrame
+        Common fields t2m, ps and slp with aware UTC DatetimeIndexes.
+    common : pandas.DataFrame
+        Aligned rows at matching source timestamps, including _difference
+        columns.
+    output : str or pathlib.Path
+        Output image path.
+    station_id : str
+        WMO ID used in the figure title.
+    station_name : str, optional
+        Display name; defaults to the station ID.
+
+    Returns
+    -------
+    None
+        The figure is saved to output and closed.
+
+    Raises
+    ------
+    RuntimeError
+        The optional plotting dependencies are unavailable.
+
+    Notes
+    -----
+    The plots extra is required. Left panels show daily means for
+    presentation; right panels use original-time differences. No observation
+    files are modified.
+    """
     try:
         import matplotlib
 
@@ -137,10 +273,38 @@ def plot_comparison(rp5, pik, common, output, station_id, station_name=None):
 
 
 def file_hash(path):
+    """Return the SHA-256 checksum of the bytes at a pathlib.Path."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def make_report(metadata, metrics, outliers, missing_times, missing_values, figure, target):
+    """Write a self-contained HTML comparison report.
+
+    Parameters
+    ----------
+    metadata : dict
+        Comparison context, input paths, coverage, station details and
+        UTC-offset information prepared by main.
+    metrics : pandas.DataFrame
+        Per-variable statistics returned by statistics.
+    outliers, missing_times, missing_values : pandas.DataFrame
+        Diagnostic tables prepared from aligned observations.
+    figure : pathlib.Path
+        Existing comparison PNG to embed as base64.
+    target : pathlib.Path
+        Destination HTML file.
+
+    Returns
+    -------
+    None
+        The UTF-8 report is written to target.
+
+    Notes
+    -----
+    The input image is read and input tables are not modified. Generated
+    report labels retain the current presentation language; native source
+    fields and observations are not translated.
+    """
     summary = metrics[["name", "unit", "n", "bias_rp5_minus_pik", "mae", "rmse", "max_abs", "n_exact"]].copy()
     summary.columns = [
         "Величина",
@@ -205,6 +369,39 @@ PIK: {metadata["pik_rows_utc_period"]} записей. Общих сроков: 
 
 
 def main(argv=None):
+    """Run the comparison command and write its report files.
+
+    Parameters
+    ----------
+    argv : sequence of str, optional
+        Comparison arguments without the executable name. None uses
+        sys.argv[1:].
+
+    Returns
+    -------
+    None
+        Statistics and diagnostics are printed and report files are written.
+
+    Raises
+    ------
+    ValueError
+        The selected dates, UTC offset or input timestamps are invalid.
+    RuntimeError
+        Plotting is unavailable or the PIK input changes during analysis.
+
+    Notes
+    -----
+    The CLI accepts prepared RP5 UTC L0 or legacy local-time CSV, and legacy
+    PIK UTC L0. Normalized PIK tables can instead be compared with the Python
+    helpers. The destination receives CSV diagnostics, metadata JSON, a PNG
+    and an HTML report. All numeric comparisons use exact UTC matches without
+    interpolation.
+
+    See Also
+    --------
+    align_sources, statistics
+    read_rp5_source
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--station-id", required=True)
     parser.add_argument("--station-name")

@@ -2,15 +2,29 @@
 
 
 class MeteoLoaderError(RuntimeError):
-    """Base error for observation download, parsing or storage."""
+    """Base exception for observation download, parsing and storage errors."""
 
 
 class RP5Error(MeteoLoaderError):
-    """An rp5 response does not contain a valid observation archive."""
+    """Indicate invalid RP5 archive content or station metadata."""
 
 
 class RP5BatchError(RP5Error):
-    """Some stations failed; successful files and the partial report remain."""
+    """Report RP5 station failures together with partial results.
+
+    Parameters
+    ----------
+    message : str
+        Summary of the batch failure.
+    stations : pandas.DataFrame
+        Available station results, including successful and failed rows.
+
+    Attributes
+    ----------
+    stations : pandas.DataFrame
+        Station report supplied by the operation; successful files remain
+        available.
+    """
 
     def __init__(self, message, stations):
         super().__init__(message)
@@ -18,11 +32,25 @@ class RP5BatchError(RP5Error):
 
 
 class WeaclimError(MeteoLoaderError):
-    """The response is not a valid observation table for the requested station."""
+    """Indicate an invalid PIK UTC observation page or native table."""
 
 
 class BatchError(MeteoLoaderError):
-    """Successful files remain available; stations contains the full report."""
+    """Report archive-operation failures together with partial results.
+
+    Parameters
+    ----------
+    message : str
+        Summary of the batch failure.
+    stations : pandas.DataFrame
+        Combined or provider-specific station results.
+
+    Attributes
+    ----------
+    stations : pandas.DataFrame
+        Available station report, including successful rows. Previously
+        published valid files are retained.
+    """
 
     def __init__(self, message, stations):
         super().__init__(message)

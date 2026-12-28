@@ -1,6 +1,11 @@
-"""Download and read Pogoda i Klimat station observations.
+"""Download and prepare Pogoda i Klimat WMO archive observations.
 
-Original PIK functions were adapted from UClim4HSE-2026/scripts under MIT.
+The supported weather.php archive supplies native fields with naive UTC
+timestamps. Original HTML and parsed native tables are distinct formats;
+normalized L0 uses the common schema with an aware UTC index. The separate
+usaweather.php ICAO archive uses local time and is not supported by the
+current parser. Original PIK functions were adapted from
+UClim4HSE-2026/scripts under the MIT license.
 """
 
 import pandas as pd
@@ -46,8 +51,23 @@ column_names = [
 
 
 def url_exists(url):
-    """
-    Checks if a URL exists and is reachable.
+    """Check whether a bounded HEAD request returns a 2xx status.
+
+    Parameters
+    ----------
+    url : str
+        URL to probe.
+
+    Returns
+    -------
+    bool
+        True for a successful HEAD response; False for other statuses or a
+        requests exception, including a timeout.
+
+    Notes
+    -----
+    The probe uses a five-second timeout. A False result does not establish
+    that a GET request would fail, since servers may treat HEAD differently.
     """
     try:
         # Use a HEAD request to avoid downloading the full body
@@ -76,15 +96,58 @@ def load_weaclim4month(
     session=None,
     return_html=False,
 ):
-    """Read a monthly archive with one bounded GET and preserve all rows.
+    """Read one WMO archive month into native UTC observation fields.
 
-    Return native Russian fields and a timezone-naive UTC Datetime index,
-    matching the site's UTC header. Clip the current month to today; reject
-    entirely future months. A caller-owned Session remains open. With
-    return_html=True return (DataFrame, original_response_bytes), allowing
-    the caller to preserve raw HTML separately. No files are written here.
-    Source observations on the preceding month's final day retain their
-    actual dates; attrs['adjacent_date_rows'] reports their number.
+    Parameters
+    ----------
+    station_id : str or int
+        Expected station identifier. The supported archive uses WMO station
+        IDs; accepting letters syntactically does not provide ICAO/METAR
+        support.
+    year, month : int
+        Calendar year and month, with month from 1 through 12.
+    url : str, optional
+        UTC archive endpoint, default https://pogodaiklimat.ru/weather.php?.
+        Changing the URL does not enable local-time ICAO archive parsing.
+    timeout : float, default 60
+        Timeout in seconds for each HTTP request.
+    session : requests.Session, optional
+        Caller-owned session, which is left open.
+    return_html : bool, default False
+        Return the native table together with the unchanged HTTP response
+        bytes.
+
+    Returns
+    -------
+    pandas.DataFrame or tuple[pandas.DataFrame, bytes]
+        Native provider columns with a sorted, naive UTC Datetime index, or
+        (table, original_html) when return_html=True. attrs contains source,
+        station_id, time_basis and adjacent_date_rows. A valid empty page
+        yields an empty table.
+
+    Raises
+    ------
+    ValueError
+        The identifier or calendar month is invalid, or the month is entirely
+        in the future.
+    WeaclimError
+        Station identity, the UTC table layout or observation dates are
+        invalid.
+    requests.RequestException
+        The request or HTTP status check fails.
+
+    Notes
+    -----
+    The current month is clipped to today. The reader makes one GET call and
+    writes no files. Source rows on the preceding month's final day are
+    retained when present; attrs["adjacent_date_rows"] records their count.
+    Empty output means no parsed observations, not verified support for the
+    station.
+
+    See Also
+    --------
+    parse_weaclim_html
+    download_stations
     """
     station_id = str(station_id).strip()
     if not station_id or not station_id.isalnum():
@@ -109,7 +172,50 @@ def load_weaclim4month(
 
 
 def parse_weaclim_html(content, station_id, year, month, *, end_day=None, source="saved HTML"):
-    """Parse original HTML locally into native fields and naive UTC times."""
+    """Parse a saved WMO archive page into native UTC fields.
+
+    Parameters
+    ----------
+    content : bytes or str
+        Original UTF-8 HTML bytes or decoded HTML text.
+    station_id : str or int
+        Expected station identifier. The supported archive uses WMO station
+        IDs; accepting letters syntactically does not provide ICAO/METAR
+        support.
+    year, month : int
+        Calendar year and month, with month from 1 through 12.
+    end_day : int, optional
+        Last day within the requested month allowed by validation. Defaults to
+        the month end, clipped to today.
+    source : str, default "saved HTML"
+        Label stored in attrs["source"] and used in errors; no request is made
+        to it.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Sorted native fields indexed by naive UTC Datetime. attrs contains
+        source, station_id, time_basis="UTC" and adjacent_date_rows. Native
+        field names and descriptive values are preserved.
+
+    Raises
+    ------
+    WeaclimError
+        The station, UTC header, aligned tables or dates cannot be validated.
+    ValueError
+        The supplied calendar values are invalid.
+
+    Notes
+    -----
+    No network requests or file writes are performed. The time basis must be
+    explicitly UTC in the source header; the local-time ICAO layout is not
+    accepted. Boundary-day rows are retained and counted in the attributes.
+
+    See Also
+    --------
+    load_weaclim4month
+    normalize
+    """
     station_id = str(station_id).strip()
     first = date(year, month, 1)
     last = min(date(year, month, monthrange(year, month)[1]), date.today())
@@ -172,10 +278,58 @@ def parse_weaclim_html(content, station_id, year, month, *, end_day=None, source
 def load_weaclim4period(
     station_id, start, end, out_dir, url=None, *, timeout=60, session=None, overwrite=False
 ):
-    """Save native CSV for every calendar month intersecting start..end.
+    """Save parsed native CSV tables for intersecting calendar months.
 
-    Complete months are retained in full; use the reader's date selection
-    when only part of a month is needed. Incomplete/current months refresh.
+    Parameters
+    ----------
+    station_id : str or int
+        Expected station identifier. The supported archive uses WMO station
+        IDs; accepting letters syntactically does not provide ICAO/METAR
+        support.
+    start, end : str or datetime.date
+        Inclusive UTC calendar dates. Entire intersecting months are saved,
+        with the current month clipped to today.
+    out_dir : str or pathlib.Path
+        Root for a station subdirectory containing ID_YYYYMM.csv files.
+    url : str, optional
+        Archive endpoint override. The compatibility default chooses
+        weather.php for numeric IDs and usaweather.php otherwise; the reader
+        still requires a UTC table.
+    timeout : float, default 60
+        Timeout in seconds for each HTTP request.
+    session : requests.Session, optional
+        Caller-owned session, which is left open.
+    overwrite : bool, default False
+        Re-fetch completed months instead of reusing files saved after month
+        end.
+
+    Returns
+    -------
+    None
+        Files are written for their side effect; paths and tables are not
+        returned.
+
+    Raises
+    ------
+    ValueError
+        The dates are invalid or the period lies entirely in the future.
+    WeaclimError
+        A page does not match the supported UTC archive.
+    requests.RequestException, OSError
+        A download or file write fails.
+
+    Notes
+    -----
+    This compatibility helper saves parsed CSV, not original raw HTML. Use
+    download_stations to preserve source response bytes. Existing complete CSV
+    months are reused; incomplete and current months refresh. The automatic
+    alternate endpoint for letter codes does not constitute working ICAO/METAR
+    support.
+
+    See Also
+    --------
+    download_stations
+    read_weaclim_dir
     """
     station_id = str(station_id).strip()
     first, last = pd.Timestamp(start).date(), min(pd.Timestamp(end).date(), date.today())
@@ -202,7 +356,44 @@ def load_weaclim4period(
 
 
 def read_weaclim_dir(path, return_raw=False, *, start=None, end=None):
-    """Read native monthly CSV files; latest source wins at repeated times."""
+    """Read and convert a station's native CSV and HTML files.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Station directory with native CSV, saved HTML or compatible legacy PIK
+        inputs.
+    return_raw : bool, default False
+        Also return the merged native table.
+    start, end : str or datetime.date, optional
+        Inclusive UTC calendar dates used to select rows.
+
+    Returns
+    -------
+    pandas.DataFrame or tuple of pandas.DataFrame
+        Common observation fields with the input UTC index, or (processed,
+        native) when return_raw=True. Standard source timestamps remain
+        timezone-naive; this function does not perform UTC localization.
+
+    Raises
+    ------
+    FileNotFoundError
+        No supported files are found.
+    WeaclimError, ValueError
+        An input cannot be parsed or lacks required fields.
+
+    Notes
+    -----
+    The operation is offline and leaves inputs unchanged. Modification time,
+    then filename, determines priority; the newest whole row wins at duplicate
+    timestamps. Use normalize to obtain an aware UTC index and common unit
+    metadata.
+
+    See Also
+    --------
+    read_raw
+    normalize
+    """
     from .storage import raw_files
 
     files = raw_files(path)
@@ -244,7 +435,47 @@ LEGACY_COLUMNS = [
 
 
 def read_weaclim_file(path, station_id=None, *, year=None, month=None):
-    """Read saved HTML, native monthly CSV, or legacy PIK L0; never download."""
+    """Read a saved PIK source file or legacy L0 into native fields.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Saved HTML, native monthly CSV or legacy PIK L0 CSV.
+    station_id : str or int, optional
+        Expected station ID. Defaults to the filename prefix when it can be
+        inferred.
+    year, month : int, optional
+        Reference calendar month for HTML. Defaults to values from an
+        ID_YYYYMM.html filename.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Sorted native field names with a Datetime index denoting UTC. HTML
+        timestamps are naive UTC. Compatible CSV timestamps retain their
+        parsed timezone information; no offset is applied.
+
+    Raises
+    ------
+    WeaclimError
+        The HTML page or required native CSV fields are invalid.
+    ValueError
+        HTML lacks a reference month or timestamps cannot be parsed.
+    OSError
+        The file cannot be read.
+
+    Notes
+    -----
+    No requests or file writes are made. Legacy CSV field names are mapped
+    back to native names. A common-schema normalized L0 has fewer fields and
+    should be read with pandas.read_csv followed by pandas.to_datetime(...,
+    utc=True).
+
+    See Also
+    --------
+    read_raw
+    parse_weaclim_html
+    """
     path = Path(path)
     match = re.match(r"([A-Za-z0-9]+)_(\d{4})(\d{2})", path.name)
     station_id = str(station_id) if station_id is not None else (match[1] if match else path.stem)
@@ -273,17 +504,40 @@ def read_weaclim_file(path, station_id=None, *, year=None, month=None):
 
 
 def read_raw(path, *, start=None, end=None):
-    """Merge a station's original HTML/native CSV files, offline.
+    """Merge a station's saved files into a native UTC table.
 
-    Args:
-        path: Station folder containing saved HTML or native monthly CSV.
-        start: Optional first inclusive UTC calendar date.
-        end: Optional last inclusive UTC calendar date.
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Station directory containing original HTML, native CSV or compatible
+        legacy PIK files.
+    start, end : str or datetime.date, optional
+        Inclusive UTC calendar dates used to select rows.
 
-    Returns:
-        pandas.DataFrame with native fields and a naive UTC Datetime index.
-        File priority is modification time, then name; the latest whole row
-        wins at repeated times. Source files are not modified.
+    Returns
+    -------
+    pandas.DataFrame
+        Sorted native provider fields indexed by Datetime. Standard HTML
+        timestamps denote UTC without timezone metadata. No field
+        normalization or additional time shift is applied.
+
+    Raises
+    ------
+    FileNotFoundError
+        No supported input files are found.
+    WeaclimError, ValueError
+        An input cannot be read.
+
+    Notes
+    -----
+    This offline reader leaves files unchanged. At repeated timestamps,
+    increasing modification time and then filename define priority; the last
+    whole row wins, including missing values.
+
+    See Also
+    --------
+    read_weaclim_file
+    normalize
     """
     files = raw_files(path)
     if not files:
@@ -297,20 +551,39 @@ def read_raw(path, *, start=None, end=None):
 
 
 def repair_html_files(paths, backup_dir, *, timeout=60, request_delay=3, session=None):
-    """Re-fetch named ID_YYYYMM.html pages; verify before atomic replacement.
+    """Re-fetch saved monthly pages and replace them after validation.
 
-    Backups are keyed by the old checksum and never overwritten. A failed
-    download leaves the original file in place. L0 is not rebuilt here.
+    Parameters
+    ----------
+    paths : iterable of str or pathlib.Path
+        Existing files named ID_YYYYMM.html.
+    backup_dir : str or pathlib.Path
+        Root for checksum-named backups of original files.
+    timeout : float, default 60
+        Timeout in seconds for each HTTP request.
+    request_delay : float, default 3
+        Pause between requests when the function creates its own session.
+    session : requests.Session, optional
+        Caller-owned session, which is left open.
 
-    Args:
-        paths: Iterable of saved files named ID_YYYYMM.html.
-        backup_dir: Destination for checksum-named original backups.
-        timeout: Request timeout in seconds (default 60).
-        request_delay: Pause in seconds for an owned session (default 3).
-        session: Optional caller-owned requests.Session.
+    Returns
+    -------
+    pandas.DataFrame
+        One row per file with file, status and error. Successful repaired rows
+        also contain rows, backup, sha256, first_utc and last_utc; a
+        rolled_back flag can be added if replacement is undone.
 
-    Returns:
-        pandas.DataFrame with repair statuses, backup paths and errors.
+    Notes
+    -----
+    Individual download, parse and file errors are recorded as failed rows. A
+    nonempty response is validated before replacement. Existing checksum-named
+    backups are not overwritten; failed repairs preserve or restore the
+    original file. L0 is rebuilt separately.
+
+    See Also
+    --------
+    build_l0
+    read_weaclim_file
     """
     import shutil
 
@@ -377,25 +650,61 @@ def download_stations(
     session=None,
     url="https://pogodaiklimat.ru/weather.php?",
 ):
-    """Save original HTML for all calendar months touched by the date range.
+    """Save original monthly HTML and report station download results.
 
-    Empty valid pages are saved and reported as empty. Other stations keep
-    downloading after a failure; BatchError.stations contains all results.
+    Parameters
+    ----------
+    station_ids : iterable of str or int
+        Station IDs for the supported WMO archive. Duplicates are removed in
+        input order. Letter codes may be accepted syntactically but do not
+        enable ICAO/METAR parsing.
+    start, end : str or datetime.date
+        Inclusive UTC dates. Entire intersecting calendar months are
+        retrieved; a future end is clipped to today.
+    out_dir : str or pathlib.Path
+        Raw root containing station folders and stations.csv.
+    overwrite : bool, default False
+        Fetch months again instead of using validated completed cache files.
+    timeout : float, default 60
+        Timeout in seconds for each HTTP request.
+    request_delay : float, default 1
+        Request pacing for an internally created session. A supplied session
+        controls its own pacing.
+    session : requests.Session, optional
+        Caller-owned session, which is left open.
+    url : str, optional
+        UTC archive endpoint, default https://pogodaiklimat.ru/weather.php?.
+        Changing the URL does not enable local-time ICAO archive parsing.
 
-    Args:
-        station_ids: Iterable of station IDs, strings or integers.
-        start: First inclusive UTC date, ISO string or date object.
-        end: Last inclusive UTC date, clipped to today.
-        out_dir: Raw root containing station folders and stations.csv.
-        overwrite: Re-fetch cached historical months (default False).
-        timeout: Request timeout in seconds (default 60).
-        request_delay: Pause in seconds for an owned session (default 1).
-        session: Optional caller-owned requests.Session.
-        url: Override the provider's base archive URL.
+    Returns
+    -------
+    pandas.DataFrame
+        Station report with station_id, status, time_basis, rows, files and
+        error. Empty source tables are saved and reported as empty; row counts
+        describe whole downloaded months.
 
-    Returns:
-        pandas.DataFrame of station results. Files are original HTML bytes;
-        observations are not normalized here.
+    Raises
+    ------
+    BatchError
+        A station failed. exception.stations contains the results after other
+        stations have been attempted.
+    ValueError, TypeError
+        The station list or period is invalid.
+
+    Notes
+    -----
+    Original HTTP response bytes are saved as ID_YYYYMM.html without
+    observation conversion. Catalog rows for other stations are preserved.
+    Historical cache files are reused only after validation and if saved after
+    month end; current or incomplete months refresh. No station coordinates or
+    elevation are added to this catalog. An empty table is not evidence that
+    the requested station exists.
+
+    See Also
+    --------
+    read_raw
+    build_l0
+    load_weaclim4month
     """
     if isinstance(station_ids, (str, bytes)):
         raise TypeError("station_ids must be a list")
@@ -470,24 +779,53 @@ def download_stations(
 
 
 def build_l0(raw_dir, out_dir=None, station_ids=None, *, normalized=False, overwrite=True):
-    """Build flat UTC files; legacy PIK fields remain the default disk format.
+    """Build flat PIK L0 files and retain existing observation history.
 
-    normalized=True writes the common nine-field DatetimeUTC schema.
-    Existing history is retained when only recent raw files are available.
+    Parameters
+    ----------
+    raw_dir : str or pathlib.Path
+        Raw root containing station subdirectories.
+    out_dir : str or pathlib.Path, optional
+        Destination outside raw_dir, default raw_dir.parent / "L0".
+    station_ids : iterable of str or int, optional
+        Selected station IDs. None discovers alphanumeric station directory
+        names.
+    normalized : bool or None, default False
+        False keeps legacy PIK fields. True writes the common nine-field
+        schema and an aware UTC index. None preserves each existing station
+        schema and uses legacy fields for new stations.
+    overwrite : bool, default True
+        Rebuild existing station outputs.
 
-    Args:
-        raw_dir: Raw archive root containing station subdirectories.
-        out_dir: Destination outside raw; defaults to raw_dir.parent/'L0'.
-        station_ids: Selected IDs, or None to discover station folders.
-        normalized: True writes nine common fields and a timezone-aware
-            DatetimeUTC index. False (default) retains PIK fields and UTC time.
-            None preserves each existing station's schema and uses native
-            fields for new stations. An existing normalized L0 cannot be
-            converted back to native fields.
-        overwrite: Process existing outputs (default True).
+    Returns
+    -------
+    pandas.DataFrame
+        Station report with station_id, status, rows and error. Successful
+        rows also contain first_utc, last_utc and output_file; unavailable
+        details may be absent.
 
-    Returns:
-        pandas.DataFrame with processing statuses, row counts and output paths.
+    Raises
+    ------
+    BatchError
+        A station could not be processed. exception.stations includes partial
+        results and existing outputs remain available.
+    ValueError
+        The output directory is inside the raw tree.
+
+    Notes
+    -----
+    Processing is offline. Legacy output uses a naive UTC time column and
+    legacy PIK field names such as t_str, p_str and p0_str. Common-schema
+    output uses aware DatetimeUTC. Files are UTF-8 and semicolon-delimited,
+    with provenance JSON and processing_summary.csv. Earlier L0 rows absent
+    from recent raw are retained. Empty or invalid inputs preserve previous
+    station outputs; raw changes defer publication with source_changed.
+    Converting an existing common-schema L0 back to legacy fields is an error.
+
+    See Also
+    --------
+    read_raw
+    normalize
     """
     raw_dir = Path(raw_dir).resolve()
     out_dir = (Path(out_dir) if out_dir is not None else raw_dir.parent / "L0").resolve()

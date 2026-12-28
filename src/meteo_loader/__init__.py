@@ -1,4 +1,9 @@
-"""Download, read and normalize observations from RP5 and Pogoda i Klimat."""
+"""Download and prepare WMO observations from RP5 and Pogoda i Klimat.
+
+Use the common API for archive operations and the provider modules for
+individual readers. Native tables retain provider fields and time bases;
+normalize() produces the common nine-field schema with an aware UTC index.
+"""
 
 from . import rp5, weaclim
 from .errors import BatchError, MeteoLoaderError, RP5BatchError, RP5Error, WeaclimError
@@ -33,63 +38,140 @@ def _provider(source):
 
 
 def download_stations(source, station_ids, start, end, out_dir, **kwargs):
-    """Download original station archives and return a per-station report.
+    """Download original station files and return a station report.
 
-    Args:
-        source: "rp5" or "weaclim" (also accepts "pik").
-        station_ids: Iterable of station IDs, as strings or integers.
-        start: First inclusive source-calendar date, ISO string or date object.
-        end: Last inclusive date, clipped to today. RP5 uses station-local
-            dates; PIK uses UTC and downloads entire intersecting months.
-        out_dir: Raw archive root; each station gets its own subdirectory.
-        **kwargs: Provider options, including session, timeout, request_delay
-            and overwrite. RP5 also accepts step and refresh_metadata; see
-            rp5.download_stations or weaclim.download_stations for defaults.
+    Parameters
+    ----------
+    source : {"rp5", "weaclim", "pik"}
+        Data provider. Use "weaclim" for Pogoda i Klimat; "pik" is an accepted
+        alias.
+    station_ids : iterable of str or int
+        WMO station IDs. Pass strings to retain leading zeros. A single string
+        is not a station list.
+    start, end : str or datetime.date
+        Inclusive source-calendar dates, as ISO strings or date objects. RP5
+        uses station-local dates; PIK uses UTC dates and retrieves whole
+        intersecting calendar months. Future end dates are clipped to today.
+    out_dir : str or pathlib.Path
+        Raw archive root. Original files are placed in station subdirectories
+        and stations.csv is maintained at the root.
+    **kwargs
+        Provider options such as timeout, request_delay, session and
+        overwrite. RP5 also accepts step and refresh_metadata; see the
+        provider downloader for defaults.
 
-    Returns:
-        pandas.DataFrame of station results. Original bytes and stations.csv
-        are written below out_dir; observations are not normalized here.
+    Returns
+    -------
+    pandas.DataFrame
+        Per-station report. Both providers include station_id, status and
+        error; additional catalog and file information is provider-specific.
+        This is not an observation table.
 
-    Raises:
-        RP5BatchError or BatchError: A station failed; .stations holds the
-            complete report, including successful stations.
+    Raises
+    ------
+    RP5BatchError, BatchError
+        At least one station failed. The exception.stations DataFrame includes
+        available successful and failed station results.
+    ValueError, TypeError
+        The provider, station list, dates or options are invalid.
+
+    Notes
+    -----
+    Original response bytes are saved without observation conversion. Supplied
+    sessions remain open. Historical cache reuse and current-period refresh
+    follow the provider rules.
+
+    See Also
+    --------
+    rp5.download_stations, weaclim.download_stations
+    build_l0, update_archive
     """
     return _provider(source).download_stations(station_ids, start, end, out_dir, **kwargs)
 
 
 def build_l0(source, raw_dir, out_dir=None, station_ids=None, **kwargs):
-    """Merge a raw archive into flat, per-station UTC CSV files, offline.
+    """Build flat per-station L0 files from a local raw archive.
 
-    Args:
-        source: "rp5" or "weaclim" (also accepts "pik").
-        raw_dir: Root containing station subdirectories and source files.
-        out_dir: Destination; defaults to raw_dir.parent / "L0".
-        station_ids: IDs to process, or None to discover station folders.
-        **kwargs: Provider options. Both accept overwrite (default True).
-            RP5 accepts utc_offsets={ID: hours} and preserve_history=False.
-            PIK accepts normalized=False; True selects the common UTC schema,
-            None preserves each existing station's schema.
+    Parameters
+    ----------
+    source : {"rp5", "weaclim", "pik"}
+        Data provider. Use "weaclim" for Pogoda i Klimat; "pik" is an accepted
+        alias.
+    raw_dir : str or pathlib.Path
+        Raw root containing station subdirectories and source files.
+    out_dir : str or pathlib.Path, optional
+        Destination outside raw_dir. Defaults to raw_dir.parent / "L0".
+    station_ids : iterable of str or int, optional
+        Stations to process. None discovers station subdirectories.
+    **kwargs
+        Provider processing options. Both accept overwrite=True. RP5 accepts
+        utc_offsets and preserve_history=False. PIK accepts normalized=False;
+        True chooses the common schema and None preserves each existing
+        station schema.
 
-    Returns:
-        pandas.DataFrame with statuses, row counts and output paths. Writes
-        CSV files, provenance JSON and processing_summary.csv. Invalid or
-        empty inputs do not replace an existing station output.
+    Returns
+    -------
+    pandas.DataFrame
+        Station statuses, row counts and processing details. Successful rows
+        include first_utc, last_utc and output_file. Additional columns depend
+        on the provider and outcome.
+
+    Raises
+    ------
+    RP5BatchError, BatchError
+        A station could not be processed. Partial results are available in
+        exception.stations.
+    ValueError
+        The provider or output location is invalid.
+
+    Notes
+    -----
+    This operation is offline. It writes station CSV files, provenance JSON
+    and processing_summary.csv. RP5 L0 uses the common schema and an aware UTC
+    index; PIK defaults to its legacy field names and a naive UTC time column.
+    Empty or invalid inputs preserve an existing station output. RP5 rebuilds
+    from available raw unless preserve_history=True; PIK retains existing
+    history.
+
+    See Also
+    --------
+    normalize, update_archive
+    rp5.build_l0, weaclim.build_l0
     """
     return _provider(source).build_l0(raw_dir, out_dir, station_ids, **kwargs)
 
 
 def audit_raw(source, raw_dir):
-    """Check local source files without changing them.
+    """Inspect local observation files without modifying them.
 
-    Args:
-        source: "rp5" or "weaclim" (also accepts "pik").
-        raw_dir: A station folder or a root containing station folders.
-            The folder and its immediate subdirectories are inspected.
+    Parameters
+    ----------
+    source : {"rp5", "weaclim", "pik"}
+        Data provider. Use "weaclim" for Pogoda i Klimat; "pik" is an accepted
+        alias.
+    raw_dir : str or pathlib.Path
+        Station directory or archive root. The directory and its immediate
+        subdirectories are inspected.
 
-    Returns:
-        pandas.DataFrame with file, status, rows, first/last time, sha256 and
-        error columns. Individual file errors are recorded in the report.
-        Station catalogs and processing summaries are excluded.
+    Returns
+    -------
+    pandas.DataFrame
+        One row per file with file, status, rows, first, last, sha256 and
+        error columns. File status is ok, empty or failed. Times retain the
+        native source time basis; unavailable details may be missing.
+
+    Raises
+    ------
+    ValueError
+        The provider is unknown.
+    OSError
+        The directory cannot be inspected.
+
+    Notes
+    -----
+    No network requests are made. stations.csv and processing_summary.csv are
+    excluded. Individual file-reading failures are recorded in the report
+    rather than aborting the audit.
     """
     from pathlib import Path
     from .storage import audit_files, raw_files
@@ -110,35 +192,62 @@ def audit_raw(source, raw_dir):
 def update_archive(
     source, station_ids, raw_dir, out_dir=None, *, end=None, start=None, normalized=None, **kwargs
 ):
-    """Refresh from the last stored UTC month, then rebuild successful stations.
+    """Refresh an archive and rebuild L0 while retaining its history.
 
-    A new station starts at January 1 of the end year unless start is given.
-    Current files are refreshed to capture corrections; historical raw stays.
+    Parameters
+    ----------
+    source : {"rp5", "weaclim", "pik"}
+        Data provider. Use "weaclim" for Pogoda i Klimat; "pik" is an accepted
+        alias.
+    station_ids : iterable of str or int
+        WMO station IDs. Pass strings to retain leading zeros. A single string
+        is not a station list.
+    raw_dir : str or pathlib.Path
+        Raw archive root with one subdirectory per station.
+    out_dir : str or pathlib.Path, optional
+        L0 destination. Defaults to raw_dir.parent / "L0".
+    end : str or datetime.date, optional
+        Inclusive final source-calendar date. Defaults to today; future dates
+        are clipped to today.
+    start : str or datetime.date, optional
+        Explicit first date. Otherwise start from the latest L0 month, with a
+        one-day RP5 boundary overlap before selecting that month. A new
+        station starts on January 1 of the end year.
+    normalized : bool or None, optional
+        PIK schema selection. None preserves each existing schema and uses
+        legacy PIK fields for new stations. True chooses the common schema.
+        False chooses legacy fields and cannot reconstruct them from an
+        existing common-schema L0. Omit for RP5.
+    **kwargs
+        Download options passed to download_stations, including session,
+        timeout, request_delay, overwrite and the RP5 step.
 
-    Args:
-        source: "rp5" or "weaclim" (also accepts "pik").
-        station_ids: Iterable of station IDs, as strings or integers.
-        raw_dir: Raw archive root containing one folder per station.
-        out_dir: L0 destination; defaults to raw_dir.parent / "L0".
-        end: Last inclusive source date; defaults to today and is clipped
-            to today when a future date is passed.
-        start: Optional first date. Otherwise use the last L0 month, with
-            a one-day RP5 boundary overlap before selecting that month.
-        normalized: PIK L0 schema. None preserves each existing station's
-            schema and uses native fields for new stations; True selects
-            common UTC fields. False selects native fields and cannot restore
-            native columns from an existing normalized L0. Omit for RP5.
-        **kwargs: Options passed to download_stations, including session,
-            timeout, request_delay, overwrite and RP5 step.
+    Returns
+    -------
+    pandas.DataFrame
+        Per-station report with overall status, download_status,
+        processing_status and error. Other fields depend on the provider and
+        completed stages.
 
-    Returns:
-        pandas.DataFrame with overall status, download_status and
-        processing_status for each station. Successful stations have their
-        L0 rebuilt while retaining previously stored history. Deferred
-        processing is reported as source_changed, not complete.
+    Raises
+    ------
+    BatchError
+        A station failed during preparation, download or processing.
+        exception.stations contains the combined report.
+    ValueError, TypeError
+        The source, station list or schema option is invalid.
 
-    Raises:
-        BatchError: Some stations failed; .stations contains the report.
+    Notes
+    -----
+    Successful stations are rebuilt with existing L0 history retained. Raw
+    files can contain only the refreshed period. If raw changes during
+    processing, the station returns source_changed and keeps the previous
+    output; this deferred state does not itself raise BatchError. Sessions
+    supplied by the caller remain open.
+
+    See Also
+    --------
+    download_stations, build_l0
     """
     from pathlib import Path
     from datetime import date

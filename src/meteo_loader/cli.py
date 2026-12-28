@@ -21,6 +21,14 @@ from .http import create_session
 
 
 def parser():
+    """Create the archive command-line argument parser.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+        Parser for download, update, build-l0, audit and repair. The compare
+        command delegates its arguments to the comparison module.
+    """
     root = argparse.ArgumentParser(prog="meteo-loader", description="RP5 / Pogoda i Klimat station archives")
     root.add_argument("--version", action="version", version=__version__)
     commands = root.add_subparsers(dest="command", required=True)
@@ -79,6 +87,27 @@ def parser():
 
 
 def main(argv=None):
+    """Run an archive command and print its result.
+
+    Parameters
+    ----------
+    argv : sequence of str, optional
+        Command-line arguments without the executable name. None uses
+        sys.argv[1:].
+
+    Returns
+    -------
+    int
+        Exit code: 0 for successful or valid empty results; 1 for failures or
+        deferred source_changed processing.
+
+    Notes
+    -----
+    Commands can read or write archives and make network requests. Most
+    commands print a table or JSON; compare delegates reporting to
+    comparison.main. Argument parsing may raise SystemExit for help or invalid
+    syntax.
+    """
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments and arguments[0] == "compare":
         from .comparison import main as compare

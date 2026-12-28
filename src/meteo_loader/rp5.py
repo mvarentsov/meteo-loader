@@ -1,9 +1,10 @@
-"""Download original rp5 CSV/GZ exports or read the public HTML archive.
+"""Download RP5 WMO/SYNOP archives and prepare UTC observations.
 
-``station_id`` is the five-digit WMO station number, not an rp5 location ID.
-Times remain station-local and timezone-naive, as supplied by rp5. Numeric
-units are Celsius, hPa, m/s, km, mm and cm; cloud amounts use percent in raw
-data and tenths of the sky in the processed table.
+Original CSV.GZ responses and saved HTML remain unchanged on disk.
+Readers return native fields with naive station-local timestamps; parsed
+numeric fields use metric units. Common-schema L0 files use an aware UTC
+index. WMO station numbers, rather than RP5 location IDs, identify stations.
+METAR archives identified by ICAO codes are not supported.
 """
 
 import gzip
@@ -221,10 +222,40 @@ def _page_utc_offset(parser, station_id):
 
 
 def get_rp5_utc_offset(station_id, url=RP5_URL, *, timeout=60, session=None):
-    """Return the page's current offset in hours: UTC = local - offset.
+    """Read the station page's current local-minus-UTC offset.
 
-    Negative/fractional offsets are supported. This is not a historical
-    timezone/DST rule and must not be applied blindly to older observations.
+    Parameters
+    ----------
+    station_id : str or int
+        Five-digit WMO station number. Pass a string to preserve a leading
+        zero; an RP5 location ID or ICAO code is not supported.
+    url : str, default RP5_URL
+        RP5 base URL used to resolve provider pages and endpoints.
+    timeout : float, default 60
+        Timeout in seconds for each HTTP request.
+    session : requests.Session, optional
+        Caller-owned session. It remains open after the operation.
+
+    Returns
+    -------
+    float
+        Current offset in hours, such that UTC = local time - offset.
+
+    Raises
+    ------
+    RP5Error
+        The page does not identify the station or a usable offset.
+    requests.RequestException
+        A network request or HTTP status check fails.
+
+    Notes
+    -----
+    No files are written. The current offset is not a historical timezone or
+    DST rule and must be checked before applying it to older observations.
+
+    See Also
+    --------
+    get_rp5_station_info
     """
     station_id = _station_number(station_id)
     parser, _ = _station_page(station_id, url, timeout, session)
@@ -232,22 +263,47 @@ def get_rp5_utc_offset(station_id, url=RP5_URL, *, timeout=60, session=None):
 
 
 def get_rp5_station_info(station_id, url=RP5_URL, *, timeout=60, session=None):
-    """Get page title, map coordinates/elevation and current UTC offset.
+    """Read RP5 page metadata and its current UTC offset.
 
-    rp5 labels this geographic block as a forecast calculation point; these
-    coordinates/elevation are not a verified instrument-site passport.
-    Missing geographic fields are None, never zero. The batch downloader
-    replaces the page title with the station name in the native CSV preamble.
+    Parameters
+    ----------
+    station_id : str or int
+        Five-digit WMO station number. Pass a string to preserve a leading
+        zero; an RP5 location ID or ICAO code is not supported.
+    url : str, default RP5_URL
+        RP5 base URL used to resolve provider pages and endpoints.
+    timeout : float, default 60
+        Timeout in seconds for each HTTP request.
+    session : requests.Session, optional
+        Caller-owned session. It remains open after the operation.
 
-    Args:
-        station_id: Five-digit WMO ID, as a string or integer.
-        url: RP5 base URL; defaults to RP5_URL.
-        timeout: Request timeout in seconds (default 60).
-        session: Optional caller-owned requests.Session.
+    Returns
+    -------
+    dict
+        Keys station_id, name, latitude, longitude, elevation_m,
+        utc_offset_hours, geography_source and source_url. Missing geographic
+        values are None; coordinates use degrees and elevation uses metres
+        above sea level.
 
-    Returns:
-        Dict with station_id, name, latitude/longitude (degrees), elevation_m,
-        utc_offset_hours, geography_source and source_url.
+    Raises
+    ------
+    RP5Error
+        Station identity, coordinates or UTC offset cannot be validated.
+    requests.RequestException
+        A network request or HTTP status check fails.
+
+    Notes
+    -----
+    Coordinates and elevation describe RP5's forecast/map point, not a
+    verified instrument-site passport. The name initially comes from the page
+    title; the batch downloader can replace it with the native CSV station
+    name. The current offset does not encode historical timezone rules. No
+    files are written.
+
+    See Also
+    --------
+    get_rp5_utc_offset
+    download_stations
     """
     station_id = _station_number(station_id)
     parser, source_url = _station_page(station_id, url, timeout, session)
@@ -367,23 +423,58 @@ def _parse_html_archive(soup, end):
 
 
 def load_rp5_html(station, pe=7, end=None, *, url=RP5_URL, timeout=60, session=None):
-    """Read a public HTML archive page into a DataFrame without saving files.
+    """Read a public HTML archive window into a native DataFrame.
 
-    ``station`` is a five-digit WMO ID or a full archive-page URL. ``pe`` is
-    the page's period selector: 1, 7 (default) or 30 days. ``end`` is the last
-    local calendar date (default today; future dates are clipped to today).
-    The server determines the exact first/last observation of the window.
+    Parameters
+    ----------
+    station : str or int
+        Five-digit WMO ID or full RP5 archive-page URL. RP5 location IDs and
+        ICAO/METAR archives are not supported.
+    pe : {1, 7, 30}, default 7
+        Archive-page period selector, in days. The server determines the exact
+        first and last observation.
+    end : str or datetime.date, optional
+        Last local calendar date, default today. Future dates are clipped to
+        today.
+    url : str, default RP5_URL
+        RP5 base URL used to resolve provider pages and endpoints.
+    timeout : float, default 60
+        Timeout in seconds for each HTTP request.
+    session : requests.Session, optional
+        Caller-owned session. It remains open after the operation.
 
-    GET the page, then POST its archive form; CSV/GZ export endpoints are not
-    used. Return native rp5 columns and a sorted, timezone-naive, local
-    ``Datetime`` index. Select Celsius, hPa, m/s, percent, m (cloud height),
-    km (visibility), mm (precipitation), cm (snow) independently of display
-    preferences. Empty cells are NaN; descriptions, ranges and precipitation
-    traces remain text. Station ID, current UTC offset, period, end date and
-    units are in ``DataFrame.attrs``. No automatic UTC/L0 conversion occurs.
+    Returns
+    -------
+    pandas.DataFrame
+        Native fields with a sorted, naive station-local Datetime index. attrs
+        contains source, station_id, time_basis, utc_offset_hours, pe,
+        end_date and units. Empty values are NaN; descriptions, ranges and
+        precipitation traces remain text.
 
-    A supplied requests.Session stays open. HTTP/network errors propagate;
-    missing/changed HTML or station mismatches raise RP5Error.
+    Raises
+    ------
+    ValueError
+        The period, station identifier or end date is invalid.
+    RP5Error
+        The page structure, station identity, requested period or requested
+        date cannot be validated.
+    requests.RequestException
+        A network request or HTTP status check fails.
+
+    Notes
+    -----
+    A page GET followed by the archive-form POST is used; CSV export endpoints
+    are not used. Parsing selects Celsius, hPa, m/s, percent cloud cover,
+    metres for cloud height, kilometres for visibility, millimetres for
+    precipitation and centimetres for snow, independently of page display
+    settings. This function writes no files and does not normalize fields or
+    convert to UTC.
+
+    See Also
+    --------
+    parse_rp5_html
+    read_raw
+    normalize
     """
     if isinstance(pe, bool) or not isinstance(pe, (int, np.integer)) or pe not in {1, 7, 30}:
         raise ValueError("pe must be 1, 7 or 30 days")
@@ -522,14 +613,51 @@ def _select_dates(frame, start=None, end=None):
 
 
 def load_rp5(station_id, start, end, url=RP5_URL, *, timeout=60, session=None):
-    """Return the original CSV.GZ file bytes for inclusive local dates.
+    """Download the original CSV.GZ response for a local-date interval.
 
-    Accept date/datetime objects or ISO date strings; clip future end dates
-    to today. Request UTF-8/Russian and hPa, then retain the response bytes,
-    preamble, column names, local timestamps, row order and descriptive values
-    exactly. Use read_rp5_file/read_rp5_dir and process_rp5_data separately.
-    A supplied requests.Session stays open; otherwise a session with retries
-    is created and closed here. Network/HTTP errors propagate from requests.
+    Parameters
+    ----------
+    station_id : str or int
+        Five-digit WMO station number. Pass a string to preserve a leading
+        zero; an RP5 location ID or ICAO code is not supported.
+    start, end : str or datetime.date
+        Inclusive station-local calendar dates. ISO strings and date objects
+        are accepted; future end dates are clipped to today.
+    url : str, default RP5_URL
+        RP5 base URL used to resolve provider pages and endpoints.
+    timeout : float, default 60
+        Timeout in seconds for each HTTP request.
+    session : requests.Session, optional
+        Caller-owned session. It remains open after the operation.
+
+    Returns
+    -------
+    bytes
+        Validated GZ response body, including its native preamble, Russian
+        column names, local timestamps, row order and descriptive values.
+
+    Raises
+    ------
+    ValueError
+        The station or date range is invalid.
+    RP5Error
+        No export link, valid GZ archive or matching station identity is
+        returned.
+    requests.RequestException
+        A network request or HTTP status check fails.
+
+    Notes
+    -----
+    The export is requested in Russian UTF-8 with hPa pressures. No
+    observation DataFrame is built and no files are written. An internally
+    created session is closed on exit. Use parse_rp5_csv or read_rp5_file to
+    read observations separately.
+
+    See Also
+    --------
+    parse_rp5_csv
+    load_rp54period
+    download_stations
     """
     station_id = _station_number(station_id)
     start, end = _date_range(start, end)
@@ -586,7 +714,46 @@ def load_rp5(station_id, start, end, url=RP5_URL, *, timeout=60, session=None):
 
 
 def parse_rp5_html(content, station_id=None, *, end=None, source=RP5_URL):
-    """Parse a saved archive page, without requests or file writes."""
+    """Parse a saved RP5 HTML page without network access.
+
+    Parameters
+    ----------
+    content : bytes or str
+        Original UTF-8 HTML content.
+    station_id : str or int, optional
+        Expected five-digit WMO ID. None reads the identity from the page.
+    end : str or datetime.date, optional
+        Reference end date for inferring omitted years and checking
+        observation dates. Defaults to today; supply the known end date for
+        historical pages when needed.
+    source : str, default RP5_URL
+        Source label stored in DataFrame.attrs; no request is made to it.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Sorted native RP5 fields indexed by naive station-local Datetime.
+        Descriptive values and missing observations are retained; no UTC
+        conversion is performed.
+
+    Raises
+    ------
+    RP5Error
+        The page, station identity, timestamps or UTC-offset metadata are
+        invalid.
+    ValueError
+        The supplied station number or reference date is invalid.
+
+    Notes
+    -----
+    attrs records source, station_id, time_basis and the page's current
+    utc_offset_hours. Input bytes are not modified and no files are written.
+
+    See Also
+    --------
+    load_rp5_html
+    normalize
+    """
     text = content if isinstance(content, str) else _archive_text(content)
     soup = BeautifulSoup(text, "html.parser")
     station_id = _html_station(soup, _station_number(station_id) if station_id is not None else None)
@@ -603,7 +770,40 @@ def parse_rp5_html(content, station_id=None, *, end=None, source=RP5_URL):
 
 
 def parse_rp5_csv(content, station_id=None):
-    """Parse original CSV or CSV.GZ bytes into native, station-local fields."""
+    """Parse original RP5 CSV or CSV.GZ content into native fields.
+
+    Parameters
+    ----------
+    content : bytes or str
+        Original GZ bytes, UTF-8 CSV bytes or decoded CSV text.
+    station_id : str or int, optional
+        Expected WMO ID. None uses the station identity in the CSV preamble.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Sorted native RP5 fields indexed by naive station-local Datetime.
+        Descriptive values and missing observations are retained; no UTC
+        conversion is performed.
+
+    Raises
+    ------
+    RP5Error
+        The archive, station identity, required fields or timestamps are
+        invalid.
+    ValueError
+        The expected WMO ID is invalid.
+
+    Notes
+    -----
+    The input is not modified. attrs records source, station_id and
+    time_basis. No requests or file writes are performed.
+
+    See Also
+    --------
+    load_rp5
+    read_rp5_file
+    """
     if isinstance(content, str):
         content = content.encode("utf-8")
     identity = _archive_identity(content, _station_number(station_id) if station_id is not None else None)
@@ -611,7 +811,47 @@ def parse_rp5_csv(content, station_id=None):
 
 
 def load_rp54month(station_id, year, month, url=RP5_URL, *, timeout=60, session=None):
-    """Return the original CSV.GZ bytes for a month, up to today."""
+    """Download the original CSV.GZ bytes for one calendar month.
+
+    Parameters
+    ----------
+    station_id : str or int
+        Five-digit WMO station number. Pass a string to preserve a leading
+        zero; an RP5 location ID or ICAO code is not supported.
+    year, month : int
+        Calendar year and month, with month from 1 through 12.
+    url : str, default RP5_URL
+        RP5 base URL used to resolve provider pages and endpoints.
+    timeout : float, default 60
+        Timeout in seconds for each HTTP request.
+    session : requests.Session, optional
+        Caller-owned session. It remains open after the operation.
+
+    Returns
+    -------
+    bytes
+        Original response body for the requested local month, ending today
+        when the month is current.
+
+    Raises
+    ------
+    ValueError
+        The calendar month or station is invalid, or the month is entirely in
+        the future.
+    RP5Error
+        A valid matching export cannot be obtained.
+    requests.RequestException
+        A network request or HTTP status check fails.
+
+    Notes
+    -----
+    No files are written and no observations are parsed.
+
+    See Also
+    --------
+    load_rp5
+    load_rp54period
+    """
     start = date(year, month, 1)
     end = date(year, month, monthrange(year, month)[1])
     return load_rp5(station_id, start, end, url, timeout=timeout, session=session)
@@ -659,13 +899,59 @@ def load_rp54period(
     request_delay=1.0,
     session=None,
 ):
-    """Save exact original CSV.GZ responses, without reading observations.
+    """Save original station exports split into download intervals.
 
-    Split inclusive local dates into non-overlapping intervals anchored to
-    start; step is a relativedelta, whole-day timedelta, or integer months.
-    Names: <out_dir>/<station_id>/<station_id>_<YYYYMMDD>_<YYYYMMDD>.csv.gz.
-    Reuse valid past intervals saved after their last day; refresh intervals
-    ending today and those saved before their end day was complete.
+    Parameters
+    ----------
+    station_id : str or int
+        Five-digit WMO station number. Pass a string to preserve a leading
+        zero; an RP5 location ID or ICAO code is not supported.
+    start, end : str or datetime.date
+        Inclusive station-local calendar dates. ISO strings and date objects
+        are accepted; future end dates are clipped to today.
+    out_dir : str or pathlib.Path, default "rp5_data"
+        Raw root; files are written in its station-ID subdirectory.
+    url : str, default RP5_URL
+        RP5 base URL used to resolve provider pages and endpoints.
+    step : int, dateutil.relativedelta.relativedelta or datetime.timedelta, optional
+        Positive interval anchored to start. Integers count calendar months;
+        timedeltas must contain whole days. The default is one calendar month.
+    overwrite : bool, default False
+        Request each interval again instead of using a valid completed cache.
+    timeout : float, default 60
+        Timeout in seconds for each HTTP request.
+    request_delay : float, default 1.0
+        Additional pause in seconds between downloaded intervals.
+    session : requests.Session, optional
+        Caller-owned session. It remains open after the operation.
+
+    Returns
+    -------
+    list of pathlib.Path
+        Paths in interval order, named ID_YYYYMMDD_YYYYMMDD.csv.gz. Cached
+        paths are included.
+
+    Raises
+    ------
+    ValueError, TypeError
+        The station, date range, step or delay is invalid.
+    RP5Error
+        An interval does not return a valid matching archive.
+    requests.RequestException
+        A network request or HTTP status check fails.
+
+    Notes
+    -----
+    Intervals are inclusive and non-overlapping. A historical file is reused
+    only after validation and when saved after its end date. Current intervals
+    and files saved before their end date was complete are refreshed. Bytes
+    are published atomically without rewriting observations; successful
+    earlier files survive a later failure.
+
+    See Also
+    --------
+    download_stations
+    read_raw
     """
     station_id = _station_number(station_id)
     start, end = _date_range(start, end)
@@ -713,37 +999,62 @@ def load_rp5_stations(
     refresh_metadata=True,
     session=None,
 ):
-    """Download a station list and maintain <out_dir>/stations.csv.
+    """Download original station archives and maintain their catalog.
 
-    Raw response bytes go into one folder per station. stations.csv (UTF-8,
-    semicolon delimiter) contains WMO ID, native station name, rp5 map latitude,
-    longitude, elevation (m), current UTC offset (hours), provenance and status.
-    Names come from the original CSV preamble; page titles are a fallback.
-    Geographic fields describe rp5's forecast/map point, not a verified site
-    passport. The current offset is not a historical timezone/DST rule.
+    Parameters
+    ----------
+    station_ids : iterable of str or int
+        Five-digit WMO IDs; duplicates are removed in input order.
+    start, end : str or datetime.date
+        Inclusive station-local calendar dates. ISO strings and date objects
+        are accepted; future end dates are clipped to today.
+    out_dir : str or pathlib.Path
+        Raw root containing station subdirectories and stations.csv.
+    step : int, dateutil.relativedelta.relativedelta or datetime.timedelta, optional
+        Download interval, default one calendar month. See load_rp54period.
+    url : str, default RP5_URL
+        RP5 base URL used to resolve provider pages and endpoints.
+    overwrite : bool, default False
+        Re-fetch intervals even when a valid historical cache is available.
+    timeout : float, default 60
+        Timeout in seconds for each HTTP request.
+    request_delay : float, default 1.0
+        Additional pause between period downloads; use 0 when session provides
+        pacing.
+    refresh_metadata : bool, default True
+        Refresh station-page metadata. False reuses catalog metadata with a
+        name and UTC offset; missing metadata is still fetched.
+    session : requests.Session, optional
+        Caller-owned session. It remains open after the operation.
 
-    Return the requested stations' catalog rows, with file paths in
-    result.attrs['files']. Preserve catalog rows for other stations. Failures
-    are recorded while remaining stations are attempted; then RP5BatchError
-    exposes the partial catalog via its .stations attribute. Reruns reuse
-    successful historical downloads. No observation DataFrame is constructed.
-    refresh_metadata=False reuses existing catalog rows with a name and UTC
-    offset; missing metadata is still fetched. A caller-owned Session stays
-    open and can configure its own retry policy.
+    Returns
+    -------
+    pandas.DataFrame
+        Requested catalog rows with station_id, name, latitude, longitude,
+        elevation_m, utc_offset_hours, geography_source, source_url, status
+        and error. attrs["files"] maps station IDs to downloaded or cached
+        paths.
 
-    Args:
-        station_ids: Iterable of five-digit WMO IDs, strings or integers.
-        start: First inclusive station-local date, ISO string or date object.
-        end: Last inclusive local date, clipped to today.
-        out_dir: Raw root containing station folders and stations.csv.
-        step: Positive integer months, relativedelta, or whole-day timedelta;
-            defaults to one calendar month.
-        url: RP5 base URL; defaults to RP5_URL.
-        overwrite: Re-fetch saved intervals (default False).
-        timeout: Request timeout in seconds (default 60).
-        request_delay: Seconds between period downloads (default 1).
-        refresh_metadata: Refresh station page metadata (default True).
-        session: Optional caller-owned requests.Session.
+    Raises
+    ------
+    RP5BatchError
+        A station failed. exception.stations contains the report after other
+        stations have been attempted.
+    ValueError, TypeError
+        The station list or shared download options are invalid.
+
+    Notes
+    -----
+    The canonical alias is download_stations. Original CSV.GZ bytes are saved
+    without observation conversion. The UTF-8 semicolon-delimited catalog
+    preserves other stations. Names are refined from native CSV preambles;
+    coordinates and elevation refer to forecast/map points. Current offsets
+    are not historical timezone rules.
+
+    See Also
+    --------
+    load_rp54period
+    build_l0
     """
     if isinstance(station_ids, (str, bytes)):
         raise TypeError("Pass a station list; use read_station_list() for a config file")
@@ -836,11 +1147,44 @@ def load_rp5_stations(
 
 
 def read_rp5_file(path, station_id=None):
-    """Read an original CSV.GZ/CSV export or HTML page into native fields.
+    """Read one RP5 source file into native observation fields.
 
-    This is the first stage that parses dates, sorts rows and constructs an
-    observation DataFrame. Original files are not modified. Legacy CSV files
-    previously written with a Datetime index are also readable.
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Original CSV.GZ, original CSV, saved .html page or compatible legacy
+        Datetime CSV.
+    station_id : str or int, optional
+        Expected WMO ID. Original CSV and HTML identities are validated when
+        available.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Sorted native RP5 fields indexed by naive station-local Datetime.
+        Descriptive values and missing observations are retained; no UTC
+        conversion is performed.
+
+    Raises
+    ------
+    RP5Error
+        The source has invalid identity, structure, fields or timestamps.
+    ValueError
+        The supplied station ID or legacy CSV cannot be read.
+    OSError
+        The file cannot be read.
+
+    Notes
+    -----
+    Files remain unchanged and no requests are made. Metadata depends on the
+    format: saved HTML provides a current offset, while CSV readers do not
+    fetch one. For an explicit historical HTML reference date, call
+    parse_rp5_html directly.
+
+    See Also
+    --------
+    read_raw
+    parse_rp5_csv, parse_rp5_html
     """
     path = Path(path)
     station_id = _station_number(station_id) if station_id is not None else None
@@ -867,12 +1211,46 @@ def read_rp5_file(path, station_id=None):
 
 
 def read_rp5_dir(path, return_raw=False, *, start=None, end=None, processed=True):
-    """Read station CSV.GZ/CSV/HTML files, optionally process, without network.
+    """Merge a station directory and optionally convert its fields.
 
-    processed=False returns native fields; otherwise return processed data or
-    (processed, native) with return_raw=True. start/end are inclusive local
-    calendar dates. For overlapping exports, the most recently written file
-    wins at a duplicate timestamp. Legacy Datetime CSV files remain readable.
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Station folder containing CSV.GZ, CSV or HTML inputs.
+    return_raw : bool, default False
+        Return both the processed and native tables when processed=True.
+    start, end : str or datetime.date, optional
+        Inclusive station-local calendar dates used to select rows.
+    processed : bool, default True
+        Convert native fields to the common nine columns. False returns only
+        native fields and cannot be combined with return_raw=True.
+
+    Returns
+    -------
+    pandas.DataFrame or tuple of pandas.DataFrame
+        Processed fields by default, native fields when processed=False, or
+        (processed, native) when return_raw=True. All retain the source index
+        and station-local time basis; no UTC conversion is performed.
+
+    Raises
+    ------
+    FileNotFoundError
+        No supported input files are found.
+    ValueError
+        The date range or combination of return options is invalid.
+    RP5Error
+        An input is invalid or files identify different stations.
+
+    Notes
+    -----
+    Files are ordered by increasing modification time, then filename. The
+    final whole row wins at a duplicate timestamp, including NaN values. The
+    operation is offline and leaves files unchanged.
+
+    See Also
+    --------
+    read_raw
+    normalize
     """
     if return_raw and not processed:
         raise ValueError("Use processed=False or return_raw=True, not both")
@@ -903,7 +1281,35 @@ def read_rp5_dir(path, return_raw=False, *, start=None, end=None, processed=True
 
 
 def read_rp5_l0(path):
-    """Read a flat, normalized L0 CSV with a timezone-aware UTC index."""
+    """Read a prepared RP5 L0 CSV with an aware UTC index.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        UTF-8, semicolon-delimited RP5 L0 file with a DatetimeUTC index
+        column.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Sorted L0 fields indexed by aware UTC DatetimeUTC. attrs identifies
+        RP5 and time_basis="UTC"; no local offset is subtracted.
+
+    Raises
+    ------
+    OSError, ValueError
+        The file or its timestamps cannot be read.
+
+    Notes
+    -----
+    The canonical alias is read_l0. This reader labels the table as RP5; for
+    normalized PIK CSV use pandas.read_csv and restore the index with
+    pandas.to_datetime(..., utc=True).
+
+    See Also
+    --------
+    build_l0
+    """
     frame = pd.read_csv(path, sep=";", index_col="DatetimeUTC")
     if not set(_L0_COLUMNS).issubset(frame.columns):
         raise RP5Error(f"Required L0 columns are missing in {path}")
@@ -918,38 +1324,58 @@ def read_rp5_l0(path):
 def build_rp5_l0(
     raw_dir, out_dir=None, station_ids=None, *, overwrite=True, utc_offsets=None, preserve_history=False
 ):
-    """Merge raw station directories into flat L0/<WMO_ID>.csv files, offline.
+    """Build flat common-schema UTC files from native RP5 inputs.
 
-    Normalize fields using process_rp5_data and convert station-local time to
-    timezone-aware DatetimeUTC (UTF-8, ';'). Constant source UTC offsets come
-    from raw/stations.csv or an explicit {WMO_ID: hours} utc_offsets mapping.
-    UTC = local - offset. These offsets must be valid over the source period;
-    they do not supply historical timezone or DST rules. Missing/invalid
-    offsets fail that station rather than guessing its time basis.
+    Parameters
+    ----------
+    raw_dir : str or pathlib.Path
+        Raw root with WMO station subdirectories and an optional stations.csv
+        catalog.
+    out_dir : str or pathlib.Path, optional
+        Destination outside raw_dir, default raw_dir.parent / "L0".
+    station_ids : iterable of str or int, optional
+        Selected WMO IDs. None discovers five-digit station directory names.
+    overwrite : bool, default True
+        Rebuild existing station outputs.
+    utc_offsets : mapping, optional
+        WMO ID to constant local-minus-UTC hours. Values override catalog
+        offsets and must be valid for the full source period.
+    preserve_history : bool, default False
+        Keep existing L0 rows absent from the available raw snapshot. Archive
+        updates enable this mode automatically.
 
-    Resolve duplicate local times using the most recently written source
-    file, keeping its entire row including missing values. Do not interpolate
-    or fill gaps. All native fields/text/local times remain in raw only.
+    Returns
+    -------
+    pandas.DataFrame
+        Station report with station_id, status, input_files, rows, first_utc,
+        last_utc, output_file and error. Deferred or empty inputs are
+        represented by statuses.
 
-    Default destination is raw_dir.parent/'L0'. Copy station metadata to the
-    destination; write per-station provenance JSON and processing_summary.csv.
-    Existing output survives absent/empty/bad inputs. If published raw files
-    change during a station's processing, defer that station until a rerun.
-    preserve_history=True retains older L0 rows absent from the available raw
-    snapshot, for incremental updates with only recent source files.
-    No-data/deferred rows are returned as statuses; corrupt inputs are reported
-    after other stations via RP5BatchError.stations. Original files stay intact.
+    Raises
+    ------
+    RP5BatchError
+        A station cannot be processed, including missing or invalid offsets.
+        exception.stations includes the results of other stations.
+    ValueError, TypeError
+        The output location or station selection is invalid.
+    FileNotFoundError
+        The raw root does not exist.
 
-    Args:
-        raw_dir: Raw archive root with station subdirectories.
-        out_dir: L0 destination, outside raw; defaults to raw_dir.parent/'L0'.
-        station_ids: Selected IDs, or None to discover raw station folders.
-        overwrite: Rebuild existing outputs (default True).
-        utc_offsets: Optional {station_id: hours} override for catalog offsets.
-        preserve_history: Keep old L0 rows absent from raw (default False).
+    Notes
+    -----
+    The canonical alias is build_l0. Processing is offline. Duplicate local
+    times use the newest file's entire row. UTC = local time - offset; offsets
+    come from utc_offsets or raw/stations.csv. L0 is UTF-8,
+    semicolon-delimited, with the nine common fields and aware DatetimeUTC.
+    Station metadata, provenance JSON and processing_summary.csv are also
+    written. Empty or invalid inputs preserve previous outputs. Raw changes
+    during processing return source_changed and defer publication. No
+    interpolation, gap filling or historical timezone inference is performed.
 
-    Returns:
-        pandas.DataFrame with per-station processing statuses and paths.
+    See Also
+    --------
+    read_raw, read_l0
+    normalize
     """
     raw_dir = Path(raw_dir).resolve()
     out_dir = (Path(out_dir) if out_dir is not None else raw_dir.parent / "L0").resolve()
@@ -1130,15 +1556,39 @@ read_l0 = read_rp5_l0
 
 
 def read_raw(path, *, start=None, end=None):
-    """Read one station's CSV.GZ/CSV/HTML files into native fields, offline.
+    """Read one station's files into a merged native RP5 table.
 
-    Args:
-        path: Station folder, usually raw/<WMO_ID>.
-        start: Optional first inclusive station-local calendar date.
-        end: Optional last inclusive station-local calendar date.
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Station folder, usually raw/<WMO_ID>, containing CSV.GZ, CSV or HTML.
+    start, end : str or datetime.date, optional
+        Inclusive source-local calendar dates for row selection.
 
-    Returns:
-        pandas.DataFrame with native fields and a naive local Datetime index.
-        The latest source file wins at repeated times; input files stay intact.
+    Returns
+    -------
+    pandas.DataFrame
+        Sorted native RP5 fields indexed by naive station-local Datetime.
+        Descriptive values and missing observations are retained; no UTC
+        conversion is performed.
+
+    Raises
+    ------
+    FileNotFoundError
+        No supported input files are found.
+    RP5Error, ValueError
+        An input, station identity or date range is invalid.
+
+    Notes
+    -----
+    No files are modified and no network requests are made. Later modification
+    time, then filename, determines duplicate-row priority. Numeric UTC-offset
+    metadata is not guaranteed for every input format; pass an appropriate
+    offset when normalizing.
+
+    See Also
+    --------
+    read_rp5_dir
+    normalize
     """
     return read_rp5_dir(path, processed=False, start=start, end=end)

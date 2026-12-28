@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 
 
 def sha256(path):
-    """Compute a file checksum without changing it."""
+    """Return the hexadecimal SHA-256 checksum of an unchanged file."""
     digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
@@ -18,11 +18,12 @@ def sha256(path):
 
 
 def write_json(path, metadata):
+    """Atomically write metadata as indented UTF-8 JSON."""
     atomic_write(Path(path), json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8"))
 
 
 def raw_files(folder):
-    """Published inputs, ordered by increasing priority: mtime then filename."""
+    """List CSV.GZ, CSV and HTML inputs by modification time, then name."""
     folder = Path(folder)
     return sorted(
         [*folder.glob("*.csv.gz"), *folder.glob("*.csv"), *folder.glob("*.html")],
@@ -31,7 +32,26 @@ def raw_files(folder):
 
 
 def audit_files(paths, reader):
-    """Read and fingerprint files; report failures while preserving all inputs."""
+    """Read and fingerprint files while recording individual failures.
+
+    Parameters
+    ----------
+    paths : iterable of str or pathlib.Path
+        Source files to inspect.
+    reader : callable
+        Read one path and return a time-indexed DataFrame.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns file, status, rows, first, last, sha256 and error. Status is
+        ok, empty or failed; failed files may lack timestamps or checksums.
+
+    Notes
+    -----
+    Files are not modified. Reader OSError, ValueError and RuntimeError
+    exceptions are recorded per file.
+    """
     import pandas as pd
 
     rows = []
@@ -55,6 +75,7 @@ def audit_files(paths, reader):
 
 
 def station_number(value):
+    """Validate and return a five-digit WMO identifier as a string."""
     value = str(value).strip()
     if not re.fullmatch(r"[0-9]{5}", value):
         raise ValueError("station_id must be a five-digit WMO number")
@@ -62,6 +83,7 @@ def station_number(value):
 
 
 def atomic_write(path, content):
+    """Write bytes to a temporary sibling and atomically replace the target."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -85,7 +107,31 @@ def atomic_write(path, content):
 
 
 def read_station_list(path):
-    """Read one WMO ID per line, allowing blank lines and # comments."""
+    """Read unique WMO IDs from a UTF-8 station list.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Text file with one five-digit WMO ID per line. A UTF-8 BOM, blank
+        lines and # comments are accepted.
+
+    Returns
+    -------
+    list of str
+        Unique station IDs in input order, preserving leading zeros.
+
+    Raises
+    ------
+    ValueError
+        An ID is invalid or the file contains no station IDs.
+    OSError
+        The file cannot be read.
+
+    Notes
+    -----
+    Only the list is read; no network requests or file writes are made. ICAO
+    codes are not accepted by this station-list reader.
+    """
     stations = []
     for line in Path(path).read_text(encoding="utf-8-sig").splitlines():
         value = line.partition("#")[0].strip()
@@ -99,7 +145,7 @@ def read_station_list(path):
 
 
 def snapshot_raw_files(path):
-    """Fingerprint only published input files; downloader .tmp files are ignored."""
+    """Return stable file metadata for CSV.GZ, CSV and HTML inputs."""
     entries = []
     for filename in [*path.glob("*.csv.gz"), *path.glob("*.csv"), *path.glob("*.html")]:
         info = filename.stat()

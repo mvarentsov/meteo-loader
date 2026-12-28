@@ -68,13 +68,37 @@ def _cloud_amount(value):
 
 
 def process_rp5_data(raw):
-    """Convert a native-field DataFrame into the main read_weaclim_dir fields.
+    """Convert native RP5 fields to the common observation columns.
 
-    t2m: C; rh2m: %; slp/ps: hPa; vel10m/gust10m: m/s; tcc/lcc: 0..10;
-    dir10m: degrees, wind coming FROM that direction. gust10m=max(ff10,ff3).
-    Cloud categories use their midpoint; Cl distinguishes low/middle clouds.
-    Missing values, obscured sky and calm/variable directions remain NaN.
-    Neither the input table nor its station-local time index is modified.
+    Parameters
+    ----------
+    raw : pandas.DataFrame
+        Native RP5 table with T, Po, P, U, DD, Ff, ff10, ff3, N, Cl and Nh
+        columns. Temperatures and pressures must use Celsius and hPa.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The common nine columns. Temperature is in Celsius, humidity in
+        percent, pressure in hPa, wind speed in m/s, cloud cover in tenths and
+        wind-from direction in degrees. The input index and time basis are
+        retained.
+
+    Raises
+    ------
+    RP5Error
+        Required native columns are absent.
+
+    Notes
+    -----
+    The input is not modified. gust10m is the maximum of ff10 and ff3; cloud
+    categories use their midpoints, with Cl used to interpret low clouds.
+    Unavailable values and unknown directions remain NaN. Attributes are
+    inherited; normalize() additionally assigns UTC and common unit metadata.
+
+    See Also
+    --------
+    normalize
     """
     if not {"T", "Po", "P", "U", "DD", "Ff", "ff10", "ff3", "N", "Cl", "Nh"}.issubset(raw.columns):
         raise RP5Error("Required native rp5 columns are missing")
@@ -143,7 +167,37 @@ def _pik_cloud(value):
 
 
 def process_weaclim_data(raw):
-    """Normalize native PIK fields without altering raw or its time basis."""
+    """Convert native PIK fields without changing their time basis.
+
+    Parameters
+    ----------
+    raw : pandas.DataFrame
+        Native PIK table with ``Т(С)``, ``f(%)``, ``P(гПа)``, ``Po(гПа)``,
+        ``Скорость ветра``, ``Облачность`` and ``Направление ветра``. Input
+        pressures are in hPa.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The common nine columns in Celsius, percent, hPa, m/s, tenths of sky
+        cover and wind-from degrees. The index and attributes are inherited;
+        no UTC localization is performed here.
+
+    Raises
+    ------
+    WeaclimError
+        Required native PIK columns are absent.
+
+    Notes
+    -----
+    The input is not modified. Wind ranges use their midpoint and
+    brace-delimited gusts are extracted. Cloud amounts are interpreted from
+    the native descriptions; unavailable values remain NaN.
+
+    See Also
+    --------
+    normalize
+    """
     required = {"Т(С)", "f(%)", "P(гПа)", "Po(гПа)", "Скорость ветра", "Облачность", "Направление ветра"}
     if not required.issubset(raw.columns):
         raise WeaclimError("Required native PIK columns are missing")
@@ -184,7 +238,32 @@ def process_weaclim_data(raw):
 
 
 def merge_observations(frames):
-    """Merge in source-priority order, retaining the whole latest row."""
+    """Merge observation tables in increasing source priority.
+
+    Parameters
+    ----------
+    frames : iterable of pandas.DataFrame
+        Tables in priority order, with the most authoritative table last.
+        Their indexes must use compatible time bases.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Sorted table with one whole row per timestamp. The last occurrence
+        wins, including its missing values. Attributes are copied from the
+        last input table.
+
+    Raises
+    ------
+    ValueError
+        No tables are supplied.
+
+    Notes
+    -----
+    Inputs are copied. No interpolation or column-by-column gap filling is
+    performed. File readers establish priority by modification time and
+    filename before calling this function.
+    """
     frames = list(frames)
     if not frames:
         raise ValueError("At least one observation table is required")
@@ -201,23 +280,50 @@ def merge_observations(frames):
 
 
 def normalize(raw, source, *, utc_offset_hours=None):
-    """Return the common nine-field table with an explicit UTC time index.
+    """Create common observation fields with an aware UTC index.
 
-    PIK's naive timestamps already denote UTC. RP5 naive timestamps require
-    a supplied offset or explicit metadata. Historical offset validity is
-    the caller's responsibility; no current page is fetched here.
+    Parameters
+    ----------
+    raw : pandas.DataFrame
+        Native observation table with a DatetimeIndex. The input is not
+        modified.
+    source : {"rp5", "weaclim", "pik"}
+        Data provider. Use "weaclim" for Pogoda i Klimat; "pik" is an accepted
+        alias.
+    utc_offset_hours : float, optional
+        Constant local-minus-UTC offset for naive RP5 timestamps. Defaults to
+        raw.attrs["utc_offset_hours"]. Ignored for PIK and for timezone-aware
+        indexes.
 
-    Args:
-        raw: Native observation DataFrame with a DatetimeIndex; not modified.
-        source: "rp5" or "weaclim" (also accepts "pik").
-        utc_offset_hours: Constant local-minus-UTC offset for naive RP5
-            timestamps. Defaults to raw.attrs['utc_offset_hours']. Ignored
-            for PIK or timezone-aware timestamps.
+    Returns
+    -------
+    pandas.DataFrame
+        Sorted table indexed by timezone-aware DatetimeUTC, with t2m, rh2m,
+        slp, ps, vel10m, gust10m, tcc, lcc and dir10m. attrs records source,
+        time_basis="UTC" and the common units mapping.
 
-    Returns:
-        New DataFrame indexed by timezone-aware DatetimeUTC, with t2m, rh2m,
-        slp, ps, vel10m, gust10m, tcc, lcc and dir10m columns. Units are also
-        recorded in result.attrs['units']; observations are not interpolated.
+    Raises
+    ------
+    ValueError
+        The source or timestamps are invalid, or a naive RP5 index has no
+        valid offset.
+    RP5Error, WeaclimError
+        Required native observation fields are absent.
+
+    Notes
+    -----
+    Naive PIK timestamps already denote UTC. For naive RP5 data, UTC = local
+    time - offset. Aware indexes are converted to UTC without subtracting an
+    offset again. The offset must be valid for the full input period;
+    historical timezone and DST rules are not inferred. Common units are
+    Celsius for t2m, percent for rh2m, hPa for slp/ps, m/s for wind, tenths of
+    sky cover for clouds and wind-from degrees for dir10m. No network
+    requests, file writes, interpolation or correction of source observations
+    are performed.
+
+    See Also
+    --------
+    process_rp5_data, process_weaclim_data
     """
     if source == "rp5":
         result = process_rp5_data(raw)

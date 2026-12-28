@@ -9,7 +9,36 @@ from urllib3.util.retry import Retry
 
 
 class Session(requests.Session):
-    """Requests-compatible session. Provider-specific URLs stay in providers."""
+    """Use bounded requests with pacing and transient-error retries.
+
+    Parameters
+    ----------
+    timeout : float, default 60
+        Default request timeout in seconds; must be positive.
+    delay : float, default 0
+        Minimum interval between session request calls, in seconds; must be
+        nonnegative.
+    retries : int, default 3
+        Maximum retry count for supported connection errors and responses,
+        including 429 and selected 5xx statuses. Retry-After is respected.
+    allow_http_fallback : bool, default False
+        Allow supporting loaders to try the alternate HTTP/HTTPS scheme after
+        a connection error.
+
+    Attributes
+    ----------
+    default_timeout : float
+        Timeout applied when a request has no explicit timeout.
+    delay : float
+        Configured pause between request calls.
+    allow_http_fallback : bool
+        Transport fallback flag inspected by supporting loaders.
+
+    Notes
+    -----
+    This class extends requests.Session. It does not choose provider URLs.
+    Alternate-scheme fallback is performed only by get_with_scheme_fallback.
+    """
 
     def __init__(self, *, timeout=60, delay=0, retries=3, allow_http_fallback=False):
         super().__init__()
@@ -31,6 +60,7 @@ class Session(requests.Session):
         self.mount("http://", HTTPAdapter(max_retries=retry))
 
     def request(self, method, url, **kwargs):
+        """Apply the configured pause and default timeout to a request."""
         if self._last_request is not None and self.delay:
             time.sleep(max(0, self.delay - (time.monotonic() - self._last_request)))
         self._last_request = time.monotonic()
@@ -39,28 +69,72 @@ class Session(requests.Session):
 
 
 def create_session(**kwargs):
-    """Create a requests-compatible session for use in a with block.
+    """Create a caller-owned session for archive requests.
 
-    Keyword Args:
-        timeout: Default request timeout in seconds (default 60).
-        delay: Minimum seconds between requests (default 0).
-        retries: Maximum transient-error retries (default 3), respecting
-            Retry-After for supported responses.
-        allow_http_fallback: Permit an alternate HTTP/HTTPS scheme after a
-            connection failure in supporting loaders (default False).
+    Parameters
+    ----------
+    **kwargs
+        Session options: timeout=60 seconds, delay=0 seconds, retries=3 and
+        allow_http_fallback=False. See Session for their meanings and
+        validation.
 
-    Returns:
-        Session. Loaders leave caller-supplied sessions open. When this
-        session controls pauses, pass request_delay=0 to batch loaders.
+    Returns
+    -------
+    Session
+        A requests-compatible context manager. Loaders leave a supplied
+        session open.
+
+    Raises
+    ------
+    ValueError
+        Timeout, delay or retry values are invalid.
+
+    Notes
+    -----
+    Use a with block to close the session. When it controls pacing, pass
+    request_delay=0 to a batch downloader to avoid an additional period-level
+    pause.
+
+    See Also
+    --------
+    Session
+    get_with_scheme_fallback
     """
     return Session(**kwargs)
 
 
 def get_with_scheme_fallback(session, url, *, timeout=60, **kwargs):
-    """Try another scheme only after a connection failure, when explicitly enabled.
+    """GET a URL with an optional alternate-scheme connection retry.
 
-    Providers decide which URLs may use this transport policy. HTTP denials
-    and rate limits never trigger a second-scheme request.
+    Parameters
+    ----------
+    session : requests.Session
+        Session to use. Fallback requires its allow_http_fallback attribute to
+        be exactly True.
+    url : str
+        HTTP or HTTPS URL.
+    timeout : float, default 60
+        Timeout in seconds for each attempt.
+    **kwargs
+        Other arguments forwarded unchanged to session.get.
+
+    Returns
+    -------
+    requests.Response
+        Response from the original URL or the alternate scheme. The caller is
+        responsible for checking HTTP status and content.
+
+    Raises
+    ------
+    requests.RequestException
+        The connection fails without permitted fallback, or the fallback
+        request fails.
+
+    Notes
+    -----
+    Only connection errors and timeouts can trigger fallback. An HTTP denial
+    or rate-limit response does not trigger it. Providers choose which
+    download steps support this policy.
     """
     try:
         return session.get(url, timeout=timeout, **kwargs)
