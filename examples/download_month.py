@@ -1,4 +1,8 @@
-"""Download one month when explicitly executed; no download on import."""
+"""Download a WMO station archive and build its UTC L0 files.
+
+Run python examples/download_month.py --help for provider and date options.
+Network requests are made only when the script is executed.
+"""
 
 import argparse
 from pathlib import Path
@@ -12,6 +16,7 @@ DEFAULT_DATA_ROOT = Path("meteo-data")
 
 
 def main():
+    """Download the configured station and print download/build reports."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", choices=["rp5", "weaclim"])
     parser.add_argument("--station", default=DEFAULT_STATION_ID)

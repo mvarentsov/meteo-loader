@@ -1,10 +1,12 @@
 # meteo-loader
 
-Библиотека загрузки и обработки метеонаблюдений с [rp5.ru](https://rp5.ru/) и [«Погоды и климат»](https://pogodaiklimat.ru/). Сохраняет исходные ответы сайтов в **raw**, объединяет наблюдения и подготавливает **L0** с временем UTC.
+Download station observations from [RP5](https://rp5.ru/) and [Pogoda i Klimat (PIK)](https://pogodaiklimat.ru/). Preserve original responses in **raw**, merge observation periods and prepare per-station **L0** files in UTC.
 
-## Установка
+The supported workflow uses **WMO station IDs**: RP5 SYNOP archives and PIK's UTC archive. ICAO/METAR archives are not supported. See the [user guide](docs/guide.md) for data formats, time handling and provider limitations.
 
-Требуется Python 3.11 или новее. В выбранном окружении Python выполните:
+## Installation
+
+Python 3.11 or later is required. In your chosen Python environment, run:
 
 ```sh
 git clone https://github.com/mvarentsov/meteo-loader.git
@@ -12,16 +14,22 @@ cd meteo-loader
 python -m pip install .
 ```
 
-## Скачать и обработать данные
+Check the installation without network access, from the repository root:
 
-Пример загружает январь 2026 года для Норильска. Измените параметры в начале:
+```sh
+python examples/offline_quickstart.py
+```
+
+## Download and build L0
+
+This example downloads January 2026 for Norilsk. Edit the settings at the top:
 
 ```python
 from pathlib import Path
 from meteo_loader import download_stations, build_l0
 
-source = "rp5"                    # или "weaclim"
-station_ids = ["23078"]            # WMO ID
+source = "rp5"                    # or "weaclim" for PIK
+station_ids = ["23078"]            # WMO IDs as strings
 start, end = "2026-01-01", "2026-01-31"
 raw_dir = Path("meteo-data") / source / "raw"
 
@@ -30,20 +38,20 @@ summary = build_l0(source, raw_dir)
 print(summary)
 ```
 
-Исходные файлы попадут в `raw/<ID>/`, обработанные — в соседнюю папку `L0/`. Различия форматов двух источников и другие операции описаны в [руководстве](docs/guide.md). Командная строка: `meteo-loader --help`.
+Source files are saved in `raw/<ID>/`; station CSV outputs are placed in the adjacent `L0/` directory. RP5 L0 uses the common nine-field schema. PIK L0 keeps its legacy field names by default; for `source="weaclim"`, pass `normalized=True` to `build_l0` to select the common schema. Both outputs denote UTC, but only the common schema has an explicit timezone-aware index.
 
-## Учебные примеры
+## Examples
 
-| Пример | Что делает |
+| Example | Purpose |
 |---|---|
-| [Первое знакомство](examples/01_offline_quickstart.ipynb) | Читает включённый HTML Норильска и приводит данные к общей схеме; работает без Интернета |
-| [Загрузка месяца](examples/02_download_one_month.ipynb) | Скачивает raw и создаёт L0 для обоих источников |
-| [Сравнение источников](examples/03_compare_sources.ipynb) | Сопоставляет загруженные наблюдения по времени UTC |
+| [Offline quick start](examples/01_offline_quickstart.ipynb) | Read the included Norilsk HTML excerpt and normalize its observations without Internet access |
+| [Download one month](examples/02_download_one_month.ipynb) | Download raw files and build L0 for both providers |
+| [Compare providers](examples/03_compare_sources.ipynb) | Compare observations at exactly matching UTC timestamps |
 
-Для запуска ноутбуков и построения отчётов установите дополнения: `python -m pip install ".[notebooks,plots]"`, затем выполните `jupyter notebook examples`. Также доступны скрипты [автономного примера](examples/offline_quickstart.py) и [загрузки месяца](examples/download_month.py).
+For the notebook interface and comparison figures, install the optional dependencies with `python -m pip install ".[notebooks,plots]"`, then run `jupyter notebook examples`. Python scripts are also provided for the [offline example](examples/offline_quickstart.py) and [monthly download](examples/download_month.py).
 
-Первую проверку без обращения к сайтам можно выполнить командой `python examples/offline_quickstart.py` из корня репозитория.
+The [user guide](docs/guide.md) covers archive updates, caching, normalization, metadata and error handling. Command-line help is available through `meteo-loader --help`; detailed function contracts are available through Python's `help()`.
 
-## Лицензия и источники
+## License and data sources
 
-Код распространяется по [MIT](LICENSE). При использовании наблюдений указывайте источник: «Расписание Погоды», rp5.ru, либо «Погода и климат», pogodaiklimat.ru. Условия использования данных определяются их источниками.
+The code is distributed under the [MIT license](LICENSE). Credit RP5, rp5.ru, or Pogoda i Klimat, pogodaiklimat.ru, when using observations from the respective provider. The providers' terms govern use of their data.
