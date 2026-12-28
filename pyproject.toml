@@ -16,6 +16,10 @@ dependencies = [
   "python-dateutil>=2.8", "tqdm>=4.66", "lxml>=4.9", "urllib3>=1.26",
 ]
 
+[project.urls]
+Repository = "https://github.com/mvarentsov/meteo-loader"
+Documentation = "https://github.com/mvarentsov/meteo-loader/blob/master/docs/guide.md"
+
 [project.optional-dependencies]
 plots = ["matplotlib>=3.8"]
 notebooks = ["notebook>=7", "ipykernel>=6"]

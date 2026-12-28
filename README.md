@@ -4,9 +4,11 @@
 
 ## Установка
 
-Требуется Python 3.11 или новее. Клонируйте Git-репозиторий и выполните из его корня в выбранном окружении Python:
+Требуется Python 3.11 или новее. В выбранном окружении Python выполните:
 
 ```sh
+git clone https://github.com/mvarentsov/meteo-loader.git
+cd meteo-loader
 python -m pip install .
 ```
 
